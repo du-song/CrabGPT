@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CrabGPT · Setup</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f3;color:#142f29;font:17px/1.48 -apple-system,BlinkMacSystemFont,sans-serif;min-height:100vh;display:grid;place-items:center;padding:24px}
+main{max-width:850px;width:100%;background:white;box-shadow:0 8px 40px #133e2b09;border:1px solid #dce5df;border-radius:26px;overflow:hidden}
+header,footer{padding:20px 36px;font-size:14px;color:#436259}header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e5ece7;font-weight:600}
+section{display:grid;grid-template-columns:1fr 300px;gap:30px;padding:40px 36px;align-items:center}
+h1{font-size:32px;line-height:1.13;letter-spacing:-.9px;margin:0 0 22px}ol{padding-left:22px;margin:0}li{margin:12px 0}
+aside{background:#f4f8f5;border-radius:18px;padding:16px;display:grid;justify-items:center;align-content:center;text-align:center;min-height:275px;font-size:15px}
+img{width:100%;border-radius:8px;image-rendering:pixelated}
+button,code{border:none;border-radius:10px;padding:12px 18px;font:inherit}button{color:white;background:#096648;cursor:pointer;font-weight:600}
+footer{border-top:1px solid #e5ece7}code{display:block;background:#e1f5e6;font-family:ui-monospace,monospace;font-size:15px}
+[hidden]{display:none}#dot{color:#16734d}#info{margin:10px 0}
+@media(max-width:720px){section{grid-template-columns:1fr;padding:24px;gap:15px}aside{min-height:180px}img{max-width:280px}header,footer{padding:18px 24px}}
+</style>
+<main>
+<header>CrabGPT <span id="dot">● &nbsp; Local setup</span></header>
+<section>
+<div id="steps"><h1>Link your phone</h1>
+<ol><li>Open WhatsApp on your phone.</li><li>Tap <b>Settings</b> on iPhone or <b>⋮</b> on Android, then <b>Linked devices</b>.</li>
+<li>Choose <b>Link a device</b> and scan the code here.</li></ol></div>
+<div id="done" hidden><h1>You're connected</h1><p>Use <b>/gpt</b> in Message yourself or ask in your private <b>ChatGPT</b> group. Send <b>/crab on</b> in a group to let everyone chat. Start a message with @ to skip it. Try</p><code>Make an Excel travel budget</code><p>Ask “Show my files” and “Send me file #2” to retrieve originals. Files stay on the bridge host after a chat reset. JavaScript can read every file saved in this chat and create new outputs.</p><p>Try “Remind me in 20 minutes to stretch” or “Show my tasks”. Keep the bridge host awake and online for scheduled messages.</p><p>Say “New thread Travel”, “Show jobs”, “Bridge health” or “Help” for more examples or “Back to ordinary chat” to leave a coding session. Ask “What’s running?” in private chat for a summary.</p></div>
+<aside><img id="qr" alt="Private WhatsApp pairing code" hidden><div id="info" role="status">Checking connection…</div><button id="retry" hidden>Get a new code</button></aside>
+</section>
+<footer>This unofficial linked device can receive WhatsApp messages. The bridge sends supported messages and files from your private chat and enabled groups to OpenAI. It also processes /gpt questions in Message yourself. Uploads and generated files stay on the bridge host. WhatsApp may restrict automated accounts. Unlink the bridge host anytime under Linked devices.</footer>
+</main>
+<script>
+const el=id=>document.getElementById(id), token=location.hash.slice(1);
+history.replaceState(null,'',location.pathname);
+const labels={starting:'Requesting a code…',scan:'Keep this code private.',linking:'Finishing setup…',reconnecting:'Connecting to WhatsApp…',connected:'Ready for questions. Keep the bridge host awake and online. You can close this tab.',expired:'The code expired or WhatsApp could not connect.',restricted:'WhatsApp has restricted this account.',unlinked:'Device unlinked. Stop and reopen the bridge to pair again.',outdated:'The WhatsApp client needs an update.',failed:'Connection failed. Restart the bridge.'};
+let timer;
+async function poll(pair=false){
+ clearTimeout(timer);
+ el('retry').hidden=true;
+ try{
+  if(!token)throw Error();
+  const res=await fetch('/status'+(pair?'?pair=1':''),{method:'POST',headers:{Authorization:'Bearer '+token}});
+  const {Status:s,QR:q}=await res.json();
+  el('info').textContent=labels[s]||'Ready to link';
+  if(q)el('qr').src='data:image/png;base64,'+q;
+  else el('qr').removeAttribute('src');
+  el('qr').hidden=!q;el('retry').hidden=!['expired','ready'].includes(s);
+  el('steps').hidden=s==='connected';el('done').hidden=s!=='connected';
+  if(!['expired','unlinked','restricted','outdated','failed'].includes(s))timer=setTimeout(()=>poll(),s==='connected'?5000:1400);
+ }catch{el('qr').hidden=true;el('info').textContent='Check the bridge service and reopen its private setup URL.'}
+}
+el('retry').onclick=()=>poll(true);
+poll(true)
+</script>
+</html>

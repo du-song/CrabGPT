@@ -1,0 +1,353 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"google.golang.org/protobuf/proto"
+)
+
+// This database is outside the JavaScript workspace. The worker is the single
+// inbox consumer. Only the sender removes acknowledged outbox entries.
+type mailbox struct {
+	incoming           chan struct{}
+	db                 *sql.DB
+	folder             string
+	started            time.Time
+	lastOK, lastError  atomic.Int64
+	draining           atomic.Bool
+	mu                 sync.Mutex
+	running, automatic map[int64]context.CancelFunc
+	wake               chan struct{}
+}
+
+func openMailbox(folder string) (*mailbox, error) {
+	path := filepath.Join(folder, "mailbox.db")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	f.Close()
+	db, err := sql.Open("sqlite3", path+"?_busy_timeout=5000&_secure_delete=on&_synchronous=FULL")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec(`
+ CREATE TABLE IF NOT EXISTS inbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT, dest TEXT, mid TEXT, body BLOB, status TEXT DEFAULT 'queued', ts INTEGER, UNIQUE(account,dest,mid));
+ CREATE TABLE IF NOT EXISTS outgoing (seq INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT,dest TEXT,mid TEXT UNIQUE,topic INTEGER,kind TEXT,filename TEXT,target TEXT,final TEXT,body BLOB,ts INTEGER,attempts INTEGER DEFAULT 0,due INTEGER DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS anchors (account TEXT,dest TEXT,mid TEXT,topic INTEGER,ts INTEGER,PRIMARY KEY(account,dest,mid));
+ CREATE TABLE IF NOT EXISTS topics (id INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT,dest TEXT,title TEXT,root TEXT,UNIQUE(account,dest,root));
+ CREATE TABLE IF NOT EXISTS selection(account TEXT,dest TEXT,topic INTEGER,PRIMARY KEY(account,dest));
+ CREATE TABLE IF NOT EXISTS work (id INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT,dest TEXT,topic INTEGER,model TEXT,mid TEXT,prompt TEXT,stage TEXT,ts INTEGER,retry INTEGER DEFAULT 0,finished INTEGER DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS reactions(seq INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT,dest TEXT,target TEXT,emoji TEXT,ts INTEGER,due INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,UNIQUE(account,dest,target));
+ CREATE TABLE IF NOT EXISTS service (key TEXT PRIMARY KEY,value TEXT);
+ UPDATE work SET stage='interrupted',finished=strftime('%s','now') WHERE finished=0 AND prompt='';
+ UPDATE work SET stage='queued',retry=0 WHERE finished=0;
+ UPDATE inbox SET status='interrupted' WHERE status='running';
+ `)
+	if err == nil {
+		err = migrateRooms(db)
+	}
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &mailbox{incoming: make(chan struct{}, 1), db: db, folder: folder, started: time.Now(), automatic: make(map[int64]context.CancelFunc), running: make(map[int64]context.CancelFunc), wake: make(chan struct{}, 1)}, nil
+}
+func signalQueue(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (m *mailbox) problem(err error) {
+	if err != nil {
+		m.lastError.Store(time.Now().Unix())
+		log.Printf("Bridge queue operation failed (%T)", err)
+	}
+}
+func (m *mailbox) push(j job, msg *waE2E.Message) error {
+	if j.room > 0 {
+		// A reply may contain copies of pre-activation or @-prefixed messages.
+		// Only the new text or upload belongs to this conversation.
+		msg = proto.Clone(msg).(*waE2E.Message)
+		if x := msg.GetExtendedTextMessage(); x != nil {
+			x.ContextInfo = nil
+		}
+		if x := msg.GetDocumentMessage(); x != nil {
+			x.ContextInfo = nil
+		}
+		if x := msg.GetImageMessage(); x != nil {
+			x.ContextInfo = nil
+		}
+		if x := msg.GetAudioMessage(); x != nil {
+			x.ContextInfo = nil
+		}
+		if x := msg.GetVideoMessage(); x != nil {
+			x.ContextInfo = nil
+		}
+	}
+	data, err := proto.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	res, err := m.db.Exec("INSERT OR IGNORE INTO inbox(account,dest,mid,body,ts,room,sender) VALUES(?,?,?,?,?,?,?)", j.account.String(), j.to.String(), j.id, data, time.Now().Unix(), j.room, j.sender.String())
+	if err == nil {
+		if n, _ := res.RowsAffected(); n == 1 {
+			m.reaction(j, "👀")
+			signalQueue(m.incoming)
+		}
+	}
+	return err
+}
+func (m *mailbox) next(owner job) (job, string, error) {
+	var received int64
+	var raw []byte
+	var j job
+	var status, account, dest string
+	var sender string
+	err := m.db.QueryRow(`SELECT i.seq,i.account,i.dest,i.mid,i.body,i.status,i.ts,i.room,i.sender FROM inbox i
+	LEFT JOIN rooms g ON g.account=i.account AND g.dest=i.dest
+	WHERE i.status IN ('queued','interrupted') AND i.retry<=unixepoch() AND i.account=? AND (
+	(i.room=0 AND i.dest IN (?,?) AND COALESCE(g.mode,'private')='private')
+	OR (i.room>0 AND g.mode='on' AND g.epoch=i.room)) ORDER BY i.seq LIMIT 1`, owner.account.String(), owner.account.String(), owner.to.String()).Scan(&j.seq, &account, &dest, &j.id, &raw, &status, &received, &j.room, &sender)
+	if err == nil && j.room > 0 {
+		j.sender, err = types.ParseJID(sender)
+	}
+	if err != nil {
+		return j, status, err
+	}
+	j.account, err = types.ParseJID(account)
+	if err == nil {
+		j.to, err = types.ParseJID(dest)
+	}
+	if err != nil {
+		return j, status, err
+	}
+	if status == "interrupted" {
+		return j, status, nil
+	}
+	// Rehydrate only messages which passed route() on receipt, after checking
+	// the currently linked identity and group binding again.
+	msg := new(waE2E.Message)
+	if err = proto.Unmarshal(raw, msg); err != nil {
+		return j, status, err
+	}
+	decoded, ok := replayMessage(j, msg)
+	if !ok {
+		return j, "interrupted", nil
+	}
+	if (decoded.literal("apply bridge update") || decoded.reviewControl()) && time.Since(time.Unix(received, 0)) > 5*time.Minute {
+		return j, "expired", nil
+	}
+	decoded.seq = j.seq
+	return decoded, status, nil
+}
+func (m *mailbox) startInput(j job) bool {
+	r, err := m.db.Exec("UPDATE inbox SET status='running' WHERE seq=? AND status='queued'", j.seq)
+	if err != nil {
+		m.problem(err)
+		return false
+	}
+	n, _ := r.RowsAffected()
+	return n == 1
+}
+func (m *mailbox) deliver(j job, r result, workID int64) error {
+	tx, err := m.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	a, d, now := j.account.String(), j.to.String(), time.Now().Unix()
+	if j.room > 0 {
+		state, e := readRoom(tx, j.account, j.to)
+		if e != nil {
+			return e
+		}
+		if !state.accepts(j) {
+			return context.Canceled
+		}
+	}
+	anchor := func(id string) error {
+		if id == "" || j.topic < 0 || j.room != 0 {
+			return nil
+		}
+		_, err := tx.Exec("INSERT OR IGNORE INTO anchors VALUES(?,?,?,?,?)", a, d, id, j.topic, now)
+		return err
+	}
+	if err = anchor(j.id); err != nil {
+		return err
+	}
+	add := func(kind, name string, body []byte) error {
+		id := whatsmeow.GenerateMessageID()
+		if _, err := tx.Exec("INSERT INTO outgoing(account,dest,mid,topic,kind,filename,target,final,body,ts,room,sender,excerpt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", a, d, id, j.topic, kind, name, j.id, completion(r), body, now, j.room, j.sender.String(), j.groupExcerpt()); err != nil {
+			return err
+		}
+		return anchor(id)
+	}
+	if len(r.picture) > 0 {
+		err = add("photo", "", r.picture)
+	} else if len(r.file.data) > 0 {
+		err = add("file", r.file.name, r.file.data)
+	}
+	if err != nil {
+		return err
+	}
+	if r.text != "" {
+		if err = add("text", "", []byte(short(r.text, 3800))); err != nil {
+			return err
+		}
+	}
+	if j.seq != 0 {
+		if _, err = tx.Exec("UPDATE inbox SET body=NULL,status='done' WHERE seq=?", j.seq); err != nil {
+			return err
+		}
+	}
+	if workID != 0 {
+		res, e := tx.Exec("UPDATE work SET stage='finished',prompt='',finished=? WHERE id=? AND finished=0", now, workID)
+		if e != nil {
+			return e
+		}
+		n, _ := res.RowsAffected()
+		if n != 1 {
+			return context.Canceled
+		}
+	}
+	if err = tx.Commit(); err == nil {
+		signalQueue(m.wake)
+	}
+	return err
+}
+
+type delivery struct {
+	seq               int64
+	j                 job
+	kind, name, final string
+	data              []byte
+	attempts          int
+}
+
+func (m *mailbox) flush(ctx context.Context, send func(context.Context, delivery) bool) error {
+	for range 20 {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var item delivery
+		var a, d string
+		var sender string
+		err := m.db.QueryRow(`SELECT o.seq,o.account,o.dest,o.mid,o.topic,o.kind,o.filename,o.target,o.final,o.body,o.attempts,o.room,o.sender,o.excerpt FROM outgoing o
+		LEFT JOIN rooms g ON g.account=o.account AND g.dest=o.dest
+		WHERE o.due<=? AND (
+		(o.room=0 AND COALESCE(g.mode,'private')='private') OR
+		(o.room=g.epoch AND g.mode='on') OR (o.room=-g.epoch AND g.mode!='private'))
+		ORDER BY o.seq LIMIT 1`, time.Now().Unix()).Scan(&item.seq, &a, &d, &item.j.outID, &item.j.topic, &item.kind, &item.name, &item.j.id, &item.final, &item.data, &item.attempts, &item.j.room, &sender, &item.j.excerpt)
+		if err == nil && item.j.room > 0 {
+			item.j.sender, err = types.ParseJID(sender)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		item.j.account, err = types.ParseJID(a)
+		if err != nil {
+			return err
+		}
+		item.j.to, err = types.ParseJID(d)
+		if err != nil {
+			return err
+		}
+		if send(ctx, item) {
+			m.lastOK.Store(time.Now().Unix())
+			_, err = m.db.Exec("DELETE FROM outgoing WHERE seq=?", item.seq)
+			if err == nil && item.j.id != "" && item.final != "-" {
+				var left int
+				if e := m.db.QueryRow("SELECT count(*) FROM outgoing WHERE account=? AND dest=? AND target=? AND final!='-'", a, d, item.j.id).Scan(&left); e == nil && left == 0 {
+					m.reaction(item.j, item.final)
+				}
+			}
+		} else {
+			if item.attempts == 0 && item.final != "-" {
+				m.reaction(item.j, "🔄")
+			}
+			delay := min(300, 5<<min(6, item.attempts))
+			_, err = m.db.Exec("UPDATE outgoing SET attempts=attempts+1,due=? WHERE seq=?", time.Now().Unix()+int64(delay), item.seq)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (b *bridge) transmit(ctx context.Context, d delivery) bool {
+	// Each send function rechecks the recipient just before transmission.
+	switch d.kind {
+	case "file":
+		return b.sendFile(ctx, d.j, attachment{d.name, d.data}) == nil
+	case "photo":
+		return b.sendPhoto(ctx, d.j, d.data) == nil
+	case "text":
+		return b.sendText(ctx, d.j, string(d.data))
+	}
+	return false
+}
+func (b *bridge) sender(ctx context.Context) {
+	m := b.mail
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.wake:
+		case <-ticker.C:
+		}
+		if !b.client.IsLoggedIn() || !b.client.IsConnected() {
+			continue
+		}
+		if err := m.flush(ctx, b.transmit); err != nil && ctx.Err() == nil {
+			m.problem(err)
+		}
+	}
+}
+func (m *mailbox) cleanup(now time.Time) {
+	_, err := m.db.Exec("DELETE FROM reactions WHERE attempts>=3 OR ts<?", now.Add(-time.Hour).Unix())
+	m.problem(err)
+	// Remove deduplication keys, expired references and completed job metadata.
+	for _, q := range []string{
+		"DELETE FROM inbox WHERE status='done' AND ts<?",
+		"DELETE FROM anchors WHERE ts<?",
+		"DELETE FROM work WHERE finished>0 AND finished<?",
+	} {
+		_, err := m.db.Exec(q, now.Add(-30*24*time.Hour).Unix())
+		m.problem(err)
+	}
+}
+func (m *mailbox) count(table, clause string, args ...any) int {
+	var n int
+	if m.db.QueryRow(fmt.Sprintf("SELECT count(*) FROM %s WHERE %s", table, clause), args...).Scan(&n) != nil {
+		return -1
+	}
+	return n
+}
+func (j job) plain() bool {
+	return j.to.Server == types.GroupServer && j.voice == nil && j.audio == nil && j.video == nil && j.document == nil && j.photo == nil
+}
+func (j job) literal(s string) bool {
+	return j.plain() && j.quote == "" && strings.EqualFold(strings.TrimSpace(j.prompt), s)
+}

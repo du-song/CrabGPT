@@ -1,0 +1,261 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+)
+
+// A positive room is the inbox sequence of one /crab on. Zero is always
+// private. Negative values are reserved for owner mode announcements.
+type roomState struct {
+	mode         string
+	epoch, since int64
+}
+
+func migrateRooms(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("CREATE TABLE IF NOT EXISTS rooms(account TEXT NOT NULL,dest TEXT NOT NULL,mode TEXT NOT NULL,epoch INTEGER NOT NULL,since INTEGER NOT NULL,PRIMARY KEY(account,dest))"); err != nil {
+		return err
+	}
+	for _, table := range []string{"inbox", "outgoing", "reactions"} {
+		cols := []string{"room INTEGER NOT NULL DEFAULT 0", "sender TEXT NOT NULL DEFAULT ''"}
+		if table == "inbox" {
+			cols = append(cols, "retry INTEGER NOT NULL DEFAULT 0")
+		}
+		if table == "outgoing" {
+			cols = append(cols, "excerpt TEXT NOT NULL DEFAULT ''")
+		}
+		for _, col := range cols {
+			var exists bool
+			if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)", table, strings.Fields(col)[0]).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				if _, err = tx.Exec("ALTER TABLE " + table + " ADD COLUMN " + col); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+type roomReader interface{ QueryRow(string, ...any) *sql.Row }
+
+func readRoom(db roomReader, account, to types.JID) (roomState, error) {
+	var s roomState
+	err := db.QueryRow("SELECT mode,epoch,since FROM rooms WHERE account=? AND dest=?", account.String(), to.String()).Scan(&s.mode, &s.epoch, &s.since)
+	if errors.Is(err, sql.ErrNoRows) {
+		return roomState{mode: "private"}, nil
+	}
+	return s, err
+}
+func (s roomState) accepts(j job) bool {
+	if j.room == 0 {
+		return s.mode == "private"
+	}
+	if j.room < 0 {
+		return s.mode != "private" && -j.room == s.epoch
+	}
+	return s.mode == "on" && j.room == s.epoch
+}
+func (m *mailbox) current(j job) bool {
+	if j.to.Server != types.GroupServer {
+		return j.room == 0
+	}
+	if m == nil {
+		return j.room == 0
+	}
+	s, err := readRoom(m.db, j.account, j.to)
+	return err == nil && s.accepts(j)
+}
+
+// Only a fresh, directly authored owner message can change a room. Never
+// interpret model output, transcriptions, forwarded text or captions as setup.
+func roomCommand(e *events.Message, phone, lid types.JID, now time.Time) string {
+	i := e.Info
+	if !i.IsGroup || i.Chat.Server != types.GroupServer || i.Chat.User == "" || !i.IsFromMe || !own(i.Sender, phone, lid) {
+		return ""
+	}
+	x := e.Message.GetExtendedTextMessage().GetContextInfo()
+	if x.GetStanzaID() != "" || x.GetQuotedMessage() != nil || x.GetIsForwarded() || x.GetForwardingScore() != 0 {
+		return ""
+	}
+	j, ok := route(e, phone, lid, i.Chat, now)
+	if !ok || !j.plain() {
+		return ""
+	}
+	raw := e.Message.GetConversation()
+	if raw == "" {
+		raw = e.Message.GetExtendedTextMessage().GetText()
+	}
+	for _, mode := range []string{"on", "off", "private"} {
+		if strings.EqualFold(strings.TrimSpace(raw), "/crab "+mode) && j.literal("/crab "+mode) {
+			return mode
+		}
+	}
+	return ""
+}
+
+func (m *mailbox) changeRoom(j job, mode string, stamp int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tx, err := m.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	a, d, now := j.account.String(), j.to.String(), time.Now().Unix()
+	old, err := readRoom(tx, j.account, j.to)
+	if err != nil {
+		return err
+	}
+	if stamp < old.since || (mode != "on" && old.epoch == 0) {
+		return nil
+	}
+	res, err := tx.Exec("INSERT OR IGNORE INTO inbox(account,dest,mid,status,ts) VALUES(?,?,?,'done',?)", a, d, j.id, now)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	seq, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	state := roomState{mode: mode, epoch: seq, since: stamp}
+	var cancelIDs []int64
+	if old.mode == mode {
+		state = old
+		if _, err = tx.Exec("UPDATE rooms SET since=? WHERE account=? AND dest=?", stamp, a, d); err != nil {
+			return err
+		}
+	} else {
+		if _, err = tx.Exec("INSERT OR REPLACE INTO rooms(account,dest,mode,epoch,since) VALUES(?,?,?,?,?)", a, d, mode, seq, stamp); err != nil {
+			return err
+		}
+		// Old group traffic can never be retried into a new audience. Keep
+		// private deliveries paused behind their original solo-member check.
+		for _, q := range []string{
+			"UPDATE inbox SET status='done',body=NULL WHERE account=? AND dest=? AND room>0 AND status!='done'",
+			"DELETE FROM outgoing WHERE account=? AND dest=? AND room!=0",
+			"DELETE FROM reactions WHERE account=? AND dest=? AND room!=0",
+		} {
+			if _, err = tx.Exec(q, a, d); err != nil {
+				return err
+			}
+		}
+		rows, e := tx.Query("UPDATE work SET stage='cancelled',finished=? WHERE account=? AND dest=? AND topic < -1 AND finished=0 RETURNING id", now, a, d)
+		if e != nil {
+			return e
+		}
+		for rows.Next() {
+			var id int64
+			if e = rows.Scan(&id); e != nil {
+				rows.Close()
+				return e
+			}
+			cancelIDs = append(cancelIDs, id)
+		}
+		if e = rows.Close(); e != nil {
+			return e
+		}
+		if e = rows.Err(); e != nil {
+			return e
+		}
+	}
+	room := -state.epoch
+	var notice string
+	switch mode {
+	case "on":
+		notice = "CrabGPT is on for everyone here. I send messages and supported attachments to OpenAI to answer. Files are shared within this group and saved on the bridge host. Start a message with @ to skip me. The owner can type /crab off."
+	case "off":
+		notice = "CrabGPT is off for this group."
+	case "private":
+		room = 0
+		notice = "Private chat restored. I’ll respond only while you’re the sole member."
+	default:
+		return errors.New("unknown room mode")
+	}
+	_, err = tx.Exec("INSERT INTO outgoing(account,dest,mid,topic,kind,filename,target,final,body,ts,room) VALUES(?,?,?,-1,'text','','','-',?,?,?)", a, d, whatsmeow.GenerateMessageID(), []byte(notice), now, room)
+	if err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	for _, id := range cancelIDs {
+		if cancel := m.automatic[id]; cancel != nil {
+			cancel()
+		}
+	}
+	signalQueue(m.wake)
+	return nil
+}
+
+// Group conversations share only this activation's history and workspace.
+// They never touch the private session controller or a scheduler.
+func (b *bridge) runGroup(ctx context.Context, j job, d *desk) (result, error) {
+	if !b.mail.current(j) {
+		return result{}, context.Canceled
+	}
+	if j.plain() && parseFlight(j.prompt).action != "" {
+		return say("Only the linked account can change the text preference. Use a fresh text message."), nil
+	}
+	if j.reviewControl() || healthRequest(j) || j.literal("apply bridge update") || j.literal("check bridge update") {
+		return say(groupHelp), nil
+	}
+	return b.process(ctx, j, d, &sessions{})
+}
+
+const groupHelp = "CrabGPT can chat, search the public web, work with this group’s files and create images or documents. Private sessions, host controls, code, memory settings and schedules aren’t available here. Start a message with @ to skip me."
+
+func groupAction(cmd string) bool {
+	if formats[cmd] != "" {
+		return true
+	}
+	switch cmd {
+	case "", "/research", "/search", "/browse", "/image", "/edit", "/read", "/files", "/download", "/clarify":
+		return true
+	}
+	return false
+}
+
+// Only a per-room alias goes to the model, never the WhatsApp sender ID.
+func (j job) speaker() string {
+	if j.room <= 0 {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%s", j.to, j.room, j.sender)))
+	return fmt.Sprintf("Member-%x", sum[:4])
+}
+
+func (j job) groupExcerpt() string {
+	if j.room <= 0 || !j.plain() {
+		return ""
+	}
+	return short(j.prompt, 200)
+}
+
+func (j job) replyContext() *waE2E.ContextInfo {
+	if j.room <= 0 || j.id == "" || j.sender.IsEmpty() || j.excerpt == "" {
+		return nil
+	}
+	sender := j.sender.String()
+	return &waE2E.ContextInfo{StanzaID: &j.id, Participant: &sender, QuotedMessage: &waE2E.Message{Conversation: &j.excerpt}}
+}

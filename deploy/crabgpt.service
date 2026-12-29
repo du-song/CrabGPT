@@ -1,0 +1,16 @@
+[Unit]
+Description=CrabGPT WhatsApp bridge
+
+[Service]
+Type=simple
+WorkingDirectory=%h/crabgpt
+ExecStart=%h/crabgpt/bridge
+Environment="PATH=%h/.local/bin:%h/.deno/bin:/usr/local/bin:/usr/bin:/bin"
+EnvironmentFile=-%h/.config/crabgpt/environment
+UMask=0077
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
