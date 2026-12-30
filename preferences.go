@@ -15,12 +15,16 @@ import (
 )
 
 type preferences struct {
-	Model   string
-	Notes   []string
-	Persist bool
-	History []turn
+	NoTranscript bool `json:",omitempty"`
+	Model        string
+	Notes        []string
+	Persist      bool
+	History      []turn
 }
 type desk struct {
+	archive                    *archive
+	beforeRecent               int64
+	busy                       bool
 	attachmentSeq, downloadSeq int64
 	order                      []int64
 	// Only the inbox owner commits changes from concurrent requests.
@@ -144,6 +148,9 @@ func (d *desk) memory(cmd, arg string) string {
 	case "/reset":
 		d.clear()
 		result = "Chat context cleared. Saved files and notes remain on the bridge host."
+		if d.recording() {
+			result = "Chat transcript and summary cleared. Saved files and notes remain."
+		}
 	case "/remember":
 		if arg == "" || len(arg) > 1000 {
 			return "Use /remember followed by a short preference (up to 1,000 bytes)."
@@ -161,14 +168,23 @@ func (d *desk) memory(cmd, arg string) string {
 		case "on":
 			d.prefs.Persist = true
 			result = "History on. Up to 20 recent exchanges are saved locally, including current context."
+			if d.archive != nil {
+				d.prefs.NoTranscript = false
+				d.prefs.Persist = false
+				result = "History on. New exchanges will be saved locally until cleared."
+			}
 		case "off":
 			d.prefs.Persist = false
+			d.prefs.NoTranscript = true
 			d.clear()
 			result = "Saved history cleared and switched off. Explicit notes remain."
 		case "":
 			info := "History off. Recent context expires after 30 minutes."
 			if d.prefs.Persist {
 				info = "History on. Up to 20 exchanges are saved locally."
+			}
+			if d.recording() {
+				info = "History on. This chat’s transcript is saved locally until cleared."
 			}
 			for i, n := range d.prefs.Notes {
 				info += fmt.Sprintf("\n%d. %s", i+1, short(n, 92))
@@ -181,6 +197,7 @@ func (d *desk) memory(cmd, arg string) string {
 		if strings.EqualFold(arg, "all") {
 			d.prefs.Notes = nil
 			d.prefs.Persist = false
+			d.prefs.NoTranscript = true
 			d.clear()
 			result = "Notes and history cleared. History off. Saved files remain on the bridge host."
 		} else {
@@ -190,6 +207,12 @@ func (d *desk) memory(cmd, arg string) string {
 			}
 			d.prefs.Notes = slices.Delete(slices.Clone(d.prefs.Notes), n-1, n)
 			result = "Note removed. Use /reset to clear earlier conversation too."
+		}
+	}
+	if d.archive != nil && d.epoch != old.epoch {
+		if err := d.archive.erase(); err != nil {
+			*d = old
+			return "Could not clear local history."
 		}
 	}
 	if err := d.save(); err != nil {

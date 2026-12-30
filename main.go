@@ -41,6 +41,8 @@ type state struct {
 	QR     string `json:",omitempty"`
 }
 type job struct {
+	reply                             *waE2E.ContextInfo
+	replyFile                         int
 	id, quote, quoted, outID, excerpt string
 	seq, topic, room                  int64
 	sender                            types.JID
@@ -213,10 +215,15 @@ func (b *bridge) worker(ctx context.Context) {
 			key := conversation{j.account, j.to, j.topic}
 			d := chats[key]
 			if d == nil {
-				d = loadDesk(m.folder, j)
+				d = m.openDesk(j)
 				chats[key] = d
 			}
 			d.expire()
+			if d.recording() && j.literal("/reset") {
+				answer := b.resetGroup(j, d)
+				m.problem(m.deliver(j, say(answer), 0))
+				continue
+			}
 			if err = pool.enqueue(ctx, j, d, false); err != nil && !errors.Is(err, context.Canceled) {
 				m.problem(m.deliver(j, say("I’m busy. Please try again in a moment."), 0))
 			}
@@ -235,7 +242,7 @@ func (b *bridge) worker(ctx context.Context) {
 		key := conversation{j.account, j.to, max(int64(0), j.topic)}
 		d := chats[key]
 		if d == nil {
-			d = loadDesk(m.folder, j)
+			d = m.openDesk(j)
 			chats[key] = d
 		}
 		d.seed(j)
@@ -360,13 +367,19 @@ func (b *bridge) serve(ctx context.Context, w http.ResponseWriter, r *http.Reque
 }
 func main() {
 	if len(os.Args) > 1 {
+		if os.Args[1] == "transcript" && len(os.Args) <= 3 {
+			if err := showTranscript(".state/mailbox.db", os.Args[2:], os.Stdout); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
 		if len(os.Args) == 2 && os.Args[1] == "doctor" {
 			if !doctor(os.Stdout) {
 				os.Exit(1)
 			}
 			return
 		}
-		fmt.Fprintln(os.Stderr, "Usage: bridge [doctor]")
+		fmt.Fprintln(os.Stderr, "Usage: bridge [doctor | transcript [scope]]")
 		os.Exit(2)
 	}
 	n, err := modelLimit()

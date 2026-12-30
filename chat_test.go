@@ -65,3 +65,20 @@ func TestLive(t *testing.T) {
 		t.Fatal("unexpected reply")
 	}
 }
+
+func TestSelfCode(t *testing.T) {
+	t.Setenv("CRAB_MODULE_CACHE", t.TempDir())
+	j := localChat()
+	j.to = j.account
+	d := loadDesk(t.TempDir(), j)
+	for _, prompt := range []string{"/gpt /run return 42", "/gpt Run this code: return 42"} {
+		msg, ok := replayMessage(job{account: j.account, to: j.to, id: "test"}, &waE2E.Message{Conversation: &prompt})
+		if !ok {
+			t.Fatal("self-chat command missed")
+		}
+		r, err := (&bridge{}).runAutomatic(t.Context(), msg, d, false)
+		if err != nil || r.text != "42" {
+			t.Fatal(r.text, err)
+		}
+	}
+}

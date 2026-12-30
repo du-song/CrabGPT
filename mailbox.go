@@ -61,6 +61,9 @@ func openMailbox(folder string) (*mailbox, error) {
 	if err == nil {
 		err = migrateRooms(db)
 	}
+	if err == nil {
+		_, err = db.Exec(transcriptSchema)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -81,24 +84,24 @@ func (m *mailbox) problem(err error) {
 	}
 }
 func (m *mailbox) push(j job, msg *waE2E.Message) error {
-	if j.room > 0 {
+	if j.room > 0 || j.to == j.account {
 		// A reply may contain copies of pre-activation or @-prefixed messages.
-		// Only the new text or upload belongs to this conversation.
+		// Keep only the ID and optional checksum for local lookup.
 		msg = proto.Clone(msg).(*waE2E.Message)
 		if x := msg.GetExtendedTextMessage(); x != nil {
-			x.ContextInfo = nil
+			x.ContextInfo = j.reply
 		}
 		if x := msg.GetDocumentMessage(); x != nil {
-			x.ContextInfo = nil
+			x.ContextInfo = j.reply
 		}
 		if x := msg.GetImageMessage(); x != nil {
-			x.ContextInfo = nil
+			x.ContextInfo = j.reply
 		}
 		if x := msg.GetAudioMessage(); x != nil {
-			x.ContextInfo = nil
+			x.ContextInfo = j.reply
 		}
 		if x := msg.GetVideoMessage(); x != nil {
-			x.ContextInfo = nil
+			x.ContextInfo = j.reply
 		}
 	}
 	data, err := proto.Marshal(msg)
@@ -192,10 +195,26 @@ func (m *mailbox) deliver(j job, r result, workID int64) error {
 	if err = anchor(j.id); err != nil {
 		return err
 	}
+	index := func(mid string, answer bool, file int) error {
+		if j.seq == 0 || mid == "" || (j.room == 0 && j.to != j.account) {
+			return nil
+		}
+		_, e := tx.Exec("INSERT INTO reply_index(scope,mid,seq,answer,file_id) VALUES(?,?,?,?,?)", r.entry.scope, mid, j.seq, answer, file)
+		return e
+	}
 	add := func(kind, name string, body []byte) error {
 		id := whatsmeow.GenerateMessageID()
 		if _, err := tx.Exec("INSERT INTO outgoing(account,dest,mid,topic,kind,filename,target,final,body,ts,room,sender,excerpt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", a, d, id, j.topic, kind, name, j.id, completion(r), body, now, j.room, j.sender.String(), j.groupExcerpt()); err != nil {
 			return err
+		}
+		if r.entry != nil {
+			file := r.entry.output
+			if kind == "text" && file == 0 {
+				file = r.entry.input
+			}
+			if err := index(id, true, file); err != nil {
+				return err
+			}
 		}
 		return anchor(id)
 	}
@@ -213,6 +232,16 @@ func (m *mailbox) deliver(j job, r result, workID int64) error {
 		}
 	}
 	if j.seq != 0 {
+		if e := r.entry; e != nil {
+			if err = index(j.id, false, e.input); err != nil {
+				return err
+			}
+			if _, err = tx.Exec(`INSERT INTO transcript(scope,seq,ts,kind,question,answer,tokens)
+			VALUES(?,?,coalesce((SELECT ts FROM inbox WHERE seq=?),?),?,?,?,?)`,
+				e.scope, j.seq, j.seq, now, e.kind, e.Question, e.Answer, e.tokens); err != nil {
+				return err
+			}
+		}
 		if _, err = tx.Exec("UPDATE inbox SET body=NULL,status='done' WHERE seq=?", j.seq); err != nil {
 			return err
 		}
@@ -349,5 +378,5 @@ func (j job) plain() bool {
 	return j.to.Server == types.GroupServer && j.voice == nil && j.audio == nil && j.video == nil && j.document == nil && j.photo == nil
 }
 func (j job) literal(s string) bool {
-	return j.plain() && j.quote == "" && strings.EqualFold(strings.TrimSpace(j.prompt), s)
+	return j.plain() && j.quote == "" && j.reply == nil && strings.EqualFold(strings.TrimSpace(j.prompt), s)
 }

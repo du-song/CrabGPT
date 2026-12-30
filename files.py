@@ -2,10 +2,14 @@
 import csv
 import io
 import json
+import math
+import os
 import re
 import resource
 import sys
+import time
 import zipfile
+from contextlib import ExitStack
 from xml.sax.saxutils import escape
 
 resource.setrlimit(resource.RLIMIT_CPU, (16, 18))
@@ -25,19 +29,62 @@ def check_office(data):
                 if b"<!DOCTYPE" in xml or b"<!ENTITY" in xml:
                     raise ValueError("unsupported XML")
 
+def pdf_lines(data):
+    resource.setrlimit(resource.RLIMIT_AS, (768 << 20, 768 << 20))
+    from pypdf import PdfReader
+    pdf = PdfReader(io.BytesIO(data))
+    if pdf.is_encrypted:
+        raise ValueError("encrypted")
+    tessdata = os.environ.get("CRAB_TESSDATA")
+    deadline = time.monotonic() + 13
+    attempted = 0
+    skipped = 0
+    found = False
+    with ExitStack() as stack:
+        for n, page in enumerate(pdf.pages, 1):
+            text = (page.extract_text() or "").strip()
+            if text:
+                found = True
+                yield f"[Page {n}]\n{text}"
+                continue
+            if not tessdata or attempted >= 4 or time.monotonic() >= deadline:
+                skipped += 1
+                continue
+            if not attempted:
+                import pypdfium2
+                import tesserocr
+                os.nice(5)
+                rendered = pypdfium2.PdfDocument(data)
+                stack.callback(rendered.close)
+                api = stack.enter_context(tesserocr.PyTessBaseAPI(
+                    path=tessdata, lang="eng+chi_sim+chi_tra", psm=tesserocr.PSM.AUTO))
+            attempted += 1
+            with ExitStack() as page_stack:
+                canvas = rendered[n-1]
+                page_stack.callback(canvas.close)
+                w, h = canvas.get_size()
+                scale = min(2.0, 3200 / max(w, h), math.sqrt(4_000_000 / (w*h)))
+                bitmap = canvas.render(scale=scale, grayscale=True)
+                page_stack.callback(bitmap.close)
+                api.SetImage(bitmap.to_pil())
+                if not api.Recognize(timeout=max(1, min(3000, int(1000*(deadline-time.monotonic()))))):
+                    skipped += 1
+                    continue
+                text = api.GetUTF8Text().strip()
+                if text:
+                    found = True
+                    yield f"[Page {n}, OCR, may be incomplete]\n{text}"
+                else:
+                    skipped += 1
+    if found and skipped:
+        yield f"[Partial extraction: {skipped} page(s) without readable text. OCR limited to four pages.]"
+
 def lines(data, kind):
     if kind in ("docx", "xlsx", "pptx"):
         check_office(data)
     stream = io.BytesIO(data)
     if kind == "pdf":
-        from pypdf import PdfReader
-        pdf = PdfReader(stream)
-        if pdf.is_encrypted:
-            raise ValueError("encrypted")
-        for n,page in enumerate(pdf.pages,1):
-            text = (page.extract_text() or "").strip()
-            if text:
-                yield f"[Page {n}]\n{text}"
+        yield from pdf_lines(data)
     elif kind == "docx":
         from docx import Document
         from docx.text.paragraph import Paragraph

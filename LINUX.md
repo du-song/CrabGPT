@@ -50,6 +50,29 @@ CRAB_VOICE_THREADS=2 VOICE_TEST_SAMPLE=.cache/whisper/samples/jfk.wav go test -v
 
 The tests convert a bundled speech sample to Opus and time local decoding and transcription. The long test loops the sample to three minutes. Neither test sends audio or messages. If the long test takes more than about 60 seconds, try three threads and repeat it to leave time for downloads. For sustained CPU pressure, try the smaller multilingual `tiny` model with `CRAB_WHISPER_MODEL` pointing to its absolute path and check accuracy with real notes.
 
+### Optional SenseVoice INT8 backend
+
+The [SenseVoice adapter](voice/sensevoice.py) accepts the same arguments as whisper-cli. It runs locally on Linux, limits itself to the configured CPU count, lowers its scheduling priority and splits long audio at quiet points. Obtain the `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17` package from the [sherpa-onnx model releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models). Check the model license and copy `model.int8.onnx`, `tokens.txt` and `LICENSE` into `~/.local/share/crabgpt/sensevoice/`. Keep these files outside the repository.
+
+Run the following from the checkout. The final test uses the sample from the whisper.cpp checkout above. You can also point `VOICE_TEST_SAMPLE` at a local copy of that WAV.
+
+```sh
+umask 077
+sv="$HOME/.local/share/crabgpt/sensevoice"
+python3.12 -m venv "$sv/venv"
+"$sv/venv/bin/python" -m pip install --only-binary=:all: numpy==2.6.0 sherpa-onnx==2.0.4
+{ printf '#!%s/venv/bin/python -I\n' "$sv"
+  cat voice/sensevoice.py
+} > "$sv/sensevoice-cli"
+chmod 700 "$sv/sensevoice-cli"
+export CRAB_WHISPER="$sv/sensevoice-cli"
+export CRAB_WHISPER_MODEL="$sv/model.int8.onnx"
+export CRAB_VOICE_THREADS=2
+VOICE_TEST_SAMPLE=.cache/whisper/samples/jfk.wav go test -v -count=1 -run '^TestVoice(Long)?$' .
+```
+
+Copy the expanded absolute values of `CRAB_WHISPER` and `CRAB_WHISPER_MODEL` and the thread count into the service environment file. Doctor and the voice tests use the legacy Whisper labels for either backend.
+
 For the first install, after tests pass and doctor shows your required features ready, run `mv bridge.next bridge`. For later versions, review changes from Git and follow [Applying a local update](README.md#applying-a-local-update).
 
 ## Configure and switch over
@@ -63,6 +86,12 @@ CRAB_VOICE_THREADS=2
 ```
 
 The example uses New York time. Omit `TZ` to use the host time zone.
+
+Optional features use the same environment file. Review [conversation retention](README.md#local-conversation-history) and [JavaScript permissions](README.md#javascript-workspace) before enabling them.
+
+- `CRAB_TRANSCRIPTS=1` enables local conversation history, summaries, search and reply lookup. Inform group members about retention.
+- `CRAB_TESSDATA` points to an absolute directory with `eng.traineddata`, `chi_sim.traineddata` and `chi_tra.traineddata` from [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) for local PDF OCR.
+- `CRAB_MODULE_CACHE` points to a private absolute cache directory for npm, JSR and esm.sh imports. `CRAB_RUN_WORKSPACE` is the exact directory name of one active group under `.state/workspaces/`. Setting it grants every participant in that activation access to JavaScript and the group's files. Keep both settings unset to disable remote imports and shared code execution.
 
 1. Finish active work on the Mac. Save a list of reminders and preferences you want to recreate. A fresh clone starts with no device keys, login data, messages, workspaces, schedules, group settings and caches. Keep the old private directory backed up securely. Never run two copies of a linked-device database.
 2. Stop the Mac bridge with **Stop.command**. Disable its login item before the next Mac login to prevent duplicate replies. Leave it stopped during the Linux test.

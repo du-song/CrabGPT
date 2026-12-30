@@ -319,6 +319,9 @@ func extractFile(ctx context.Context, f attachment) (string, string) {
 	}
 	data, err := fileOperation(ctx, "read", kind, f.data)
 	if err != nil {
+		if kind == "pdf" {
+			return "", "I couldn’t read this PDF. Try an unlocked copy or send the page as a photo."
+		}
 		return "", "I saved the file but couldn’t extract text. For a scan, send the page as a photo."
 	}
 	return string(data), ""

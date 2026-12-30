@@ -300,8 +300,59 @@ echo '{"type":"turn.completed"}'
 	if err != nil || r.text != groupHelp {
 		t.Fatal(r.text, err)
 	}
+	d := loadDesk(f.mail.folder, j)
+	t.Setenv("CRAB_RUN_WORKSPACE", filepath.Base(d.workspace()))
+	if result, err := f.runGroup(t.Context(), j, d); err != nil || result.text != "1" {
+		t.Fatal("enabled group planner", result.text, err)
+	}
 	if _, _, err = f.mail.next(job{account: types.NewJID("1234", types.DefaultUserServer)}); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal("cross account read", err)
+	}
+}
+
+func TestGroupModulesLive(t *testing.T) {
+	if os.Getenv("LIVE_TEST") != "1" || os.Getenv("MODULE_TEST") != "1" {
+		t.Skip()
+	}
+	f := newRoomFixture(t)
+	f.send(f.owner, "/crab on")
+	f.send(f.guest, "Use the npm package decimal.js version 10.6.0 to add 0.1 and 0.2 exactly. Return only the decimal number.")
+	j := f.get(t)
+	d := loadDesk(f.mail.folder, j)
+	t.Setenv("CRAB_RUN_WORKSPACE", filepath.Base(d.workspace()))
+	in, err := plan(t.Context(), d, j)
+	if err != nil || in.Action != "run" || !strings.Contains(in.Argument, "npm:decimal.js") {
+		t.Fatalf("unexpected plan %+v %v", in, err)
+	}
+	if out := runJS(t.Context(), in.Argument); out != "0.3" {
+		t.Fatal(out)
+	}
+}
+
+func TestGroupCodeScope(t *testing.T) {
+	f := newRoomFixture(t)
+	f.send(f.owner, "/crab on")
+	f.send(f.guest, `/run return workspace.read(1).text`)
+	j := f.get(t)
+	d := loadDesk(f.mail.folder, j)
+	t.Setenv("CRAB_RUN_WORKSPACE", filepath.Base(d.workspace()))
+	saveFixture(t, loadDesk(f.mail.folder, localChat()), "private.txt", []byte("private"))
+	saveFixture(t, d, "shared.txt", []byte("group"))
+	if r, err := f.runGroup(t.Context(), j, d); err != nil || r.text != "group" {
+		t.Fatal("shared data", r.text, err)
+	}
+	for _, prompt := range []string{"/sessions", "/memory", "/tasks", "/new fm1"} {
+		j.prompt = prompt
+		if r, err := f.runGroup(t.Context(), j, d); err != nil || r.text != groupHelp {
+			t.Fatal("unexpected access", r.text, err)
+		}
+	}
+	f.send(f.owner, "/crab off")
+	f.send(f.owner, "/crab on")
+	f.send(f.guest, "/run return 42")
+	j = f.get(t)
+	if r, err := f.runGroup(t.Context(), j, loadDesk(f.mail.folder, j)); err != nil || r.text != groupHelp {
+		t.Fatal("reused workspace permission", r.text, err)
 	}
 }
 

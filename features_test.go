@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -66,7 +67,40 @@ func TestFileRoundTrip(t *testing.T) {
 	}
 }
 
+func TestScannedPDF(t *testing.T) {
+	path := os.Getenv("CRAB_TESSDATA")
+	if path == "" {
+		t.Skip("local PDF OCR disabled")
+	}
+	python, err := tool("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := exec.CommandContext(t.Context(), python, "-I", "-B", "-c", `
+import io, sys
+from PIL import Image, ImageDraw, ImageFont
+img = Image.new("RGB", (1500,400), "white")
+ImageDraw.Draw(img).text((75,150), "CrabGPT Invoice 48275", fill="black", font=ImageFont.load_default(size=75))
+buf = io.BytesIO()
+img.save(buf, "PDF", resolution=150)
+sys.stdout.buffer.write(buf.getvalue())
+`).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CRAB_TESSDATA", "")
+	if text, _ := fileOperation(t.Context(), "read", "pdf", raw); len(text) != 0 {
+		t.Fatal("unexpected PDF text layer")
+	}
+	t.Setenv("CRAB_TESSDATA", path)
+	text, err := fileOperation(t.Context(), "read", "pdf", raw)
+	if err != nil || !bytes.Contains(text, []byte("OCR")) || !bytes.Contains(text, []byte("48275")) {
+		t.Fatalf("OCR %q %v", text, err)
+	}
+}
+
 func TestJSRunner(t *testing.T) {
+	t.Setenv("CRAB_MODULE_CACHE", "")
 	if out := runJS(t.Context(), "return 6*7"); out != "42" {
 		t.Fatal(out)
 	}
@@ -75,6 +109,41 @@ func TestJSRunner(t *testing.T) {
 	}
 	if out := runJS(t.Context(), `console.log("a".repeat(50000))`); len(out) > 3500 || len(out) < 3000 {
 		t.Fatal("output limit", len(out))
+	}
+}
+
+func TestModulePermissions(t *testing.T) {
+	t.Setenv("CRAB_MODULE_CACHE", t.TempDir())
+	if out := runJS(t.Context(), `for (const name of ["read","write","net","env","run","ffi","sys"]) console.log(Deno.permissions.querySync({name}).state)`); strings.Count(out, "denied") != 7 {
+		t.Fatal(out)
+	}
+	for _, src := range []string{
+		`await import("https://deno.land/std/path/mod.ts")`,
+		`await import("https://esm.sh.example.org/test")`,
+		`await import("http://esm.sh/test")`,
+		`await import("https://jsr.io:8443/test")`,
+		`await fetch("https://esm.sh/")`,
+		`await Deno.readTextFile("/etc/hostname")`,
+		`new Deno.Command("/usr/bin/true").outputSync()`,
+	} {
+		if out := runJS(t.Context(), src); !strings.HasPrefix(out, "JavaScript stopped.") || !strings.Contains(strings.ToLower(out), "requires") {
+			t.Fatalf("%s: %q", src, out)
+		}
+	}
+}
+
+func TestModuleSourcesLive(t *testing.T) {
+	if os.Getenv("MODULE_TEST") != "1" {
+		t.Skip()
+	}
+	for _, src := range []string{
+		`const {Decimal}=await import("npm:decimal.js@10.6.0"); return new Decimal("0.1").plus("0.2").toString()`,
+		`const {default:Decimal}=await import("https://esm.sh/decimal.js@10.6.0"); return new Decimal("0.1").plus("0.2").toString()`,
+		`const {parse}=await import("jsr:@std/semver@1.0.8"); return parse("0.3.0").minor/10`,
+	} {
+		if out := runJS(t.Context(), src); out != "0.3" {
+			t.Fatalf("%s: %q", src, out)
+		}
 	}
 }
 

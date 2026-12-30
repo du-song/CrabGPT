@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,6 +22,7 @@ Slow requests run automatically while you chat.
 “Make an Excel travel budget”
 “Show my files” or “Send me file #2”
 “Use JavaScript to total fares in budget.xlsx”
+“Use the npm package decimal.js to add 0.1 and 0.2”
 “Remove the background” on a photo
 “Remember I prefer metric units”
 “List models” or “Use model 2”
@@ -36,6 +39,7 @@ Files stay on the bridge host. You can still use /files or /download 2.
 `
 
 type result struct {
+	entry    *exchange
 	retry    bool
 	reaction string
 	resend   bool
@@ -176,6 +180,9 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 	d.expire()
 	d.last = time.Now()
 	attached, photo, msg := b.receive(ctx, &j, d)
+	if s.current.ID == "" && d.recording() && !j.reset {
+		d.capture(j, attached)
+	}
 	if msg != "" {
 		return say(msg), nil
 	}
@@ -186,7 +193,26 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 		return say("Send /gpt followed by your question. Use /gpt reset to clear context."), nil
 	}
 	cmd, arg := bridgeCommand(j)
-	if j.room > 0 && (j.reset || !groupAction(cmd) || (cmd == "" && strings.HasPrefix(j.prompt, "/"))) {
+	if d.recording() && s.current.ID == "" && (j.plain() || j.to == j.account) {
+		word, phrase := splitFirst(j.prompt)
+		if strings.EqualFold(word, "/recall") {
+			if d.pending != nil && d.pending.entry != nil {
+				d.pending.entry.kind = "recall"
+			}
+			return d.archive.recall(ctx, phrase), nil
+		}
+		if j.to == j.account && strings.EqualFold(word, "/memory") {
+			return d.change(func(live *desk) result { return say(live.memory("/memory", phrase)) }), nil
+		}
+	}
+	if d.archive != nil && !d.recording() && j.to == j.account && j.prompt == "/memory on" {
+		return d.change(func(live *desk) result { return say(live.memory("/memory", "on")) }), nil
+	}
+	sharedCode := j.room > 0 && filepath.Base(d.workspace()) == os.Getenv("CRAB_RUN_WORKSPACE")
+	permitted := func(action string) bool {
+		return groupAction(action) || (sharedCode && action == "/run" && j.plain())
+	}
+	if j.room > 0 && (j.reset || !permitted(cmd) || (cmd == "" && strings.HasPrefix(j.prompt, "/"))) {
 		return say(groupHelp), nil
 	}
 	if j.reset && cmd == "" {
@@ -204,7 +230,40 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 		}
 	}
 	ctx = b.mail.withReplySkill(ctx, j)
+	if d.recording() && s.current.ID == "" && d.pending != nil {
+		if err := d.prepareHistory(ctx, j.prompt); err != nil {
+			b.mail.problem(err)
+			return say("I couldn’t load this chat’s history. Please retry."), nil
+		}
+		ref, err := d.resolveReply(ctx, &j)
+		if err != nil {
+			b.mail.problem(err)
+			return say("I couldn’t open the original message. Please try again."), nil
+		}
+		if attached == nil {
+			if ref == nil {
+				ref = d.onlyPDF(j)
+			}
+			if ref != nil {
+				attached = ref
+				j.replyFile = ref.id
+				d.capture(j, ref)
+			}
+		}
+	}
 	var in intent
+	// Message yourself has no file delivery or group workspace.
+	if !j.account.IsEmpty() && j.to == j.account && j.room == 0 && os.Getenv("CRAB_MODULE_CACHE") != "" {
+		word, source := splitFirst(j.prompt)
+		if strings.EqualFold(word, "/run") {
+			return say(runJS(ctx, source)), nil
+		}
+		if !strings.HasPrefix(word, "/") {
+			if action, err := plan(ctx, d, j); err == nil && action.Action == "run" {
+				return say(runJS(ctx, action.Argument)), nil
+			}
+		}
+	}
 	ordinary := s.current.ID == "" && j.to.Server == types.GroupServer
 	if ordinary && !strings.HasPrefix(j.prompt, "/") {
 		var err error
@@ -223,7 +282,7 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 			arg = j.prompt
 		}
 	}
-	if j.room > 0 && !groupAction(cmd) {
+	if j.room > 0 && !permitted(cmd) {
 		return say(groupHelp), nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -243,6 +302,11 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 	case "/clarify":
 		return say(arg), nil
 	case "/remember", "/memory", "/forget", "/reset":
+		if d.recording() && in.Action != "" {
+			if _, ok := directIntent(j.prompt); !ok && (cmd == "/reset" || cmd == "/forget" || cmd == "/memory" && arg != "") {
+				return say("Use /reset to clear history or /memory off to clear it and stop recording."), nil
+			}
+		}
 		return d.change(func(live *desk) result { return say(live.memory(cmd, arg)) }), nil
 	case "/model", "/models":
 		return say(d.model(ctx, s.api, arg)), nil
@@ -307,6 +371,9 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 		f, err := d.openFile(selected[0])
 		if err != nil {
 			return say("I couldn’t open that file."), nil
+		}
+		if d.pending != nil && d.pending.entry != nil {
+			d.pending.entry.output = selected[0].id
 		}
 		return result{file: f, resend: true}, nil
 	}
@@ -384,14 +451,17 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 		opt.edit = true
 		prompt = arg
 	}
-	if cmd == "/read" {
+	if cmd == "/read" || (cmd == "/image" && j.replyFile > 0) {
 		prompt = arg
+		if cmd == "/image" {
+			prompt = "/image " + strings.TrimSpace(strings.TrimPrefix(arg, "/image "))
+		}
 		opt.document = d.document
 	}
 	if cmd == "" && j.to.Server == types.GroupServer && j.photo == nil && parseWeb(j.prompt).mode == "" {
 		opt.document = d.document
 	}
-	if opt.document != "" {
+	if opt.document != "" && cmd != "/image" {
 		opt.generate = false
 	}
 	if parseWeb(prompt).mode != "" {
@@ -415,7 +485,7 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 	if j.room > 0 {
 		question = opt.member + " · " + question
 	}
-	if !standalone && opt.document == "" && len(photo) == 0 && d.remember(question, text) != nil {
+	if !d.recording() && !standalone && opt.document == "" && len(photo) == 0 && d.remember(question, text) != nil {
 		text += "\nCouldn’t save the new history."
 	}
 	return result{text: text, picture: r.picture}, nil

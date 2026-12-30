@@ -92,8 +92,6 @@ func (w *jsWorkspace) run(ctx context.Context, src string, files []jsFile) resul
 	if src == "" {
 		return say("Try /run console.log(6 * 7)")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	dir, err := os.MkdirTemp("", "bridge-js-")
 	if err != nil {
 		return say("Code runner unavailable.")
@@ -112,9 +110,26 @@ func (w *jsWorkspace) run(ctx context.Context, src string, files []jsFile) resul
 	if err != nil {
 		return say("Code runner unavailable. Check Deno on the bridge host.")
 	}
-	cmd := exec.CommandContext(ctx, deno, "run", "--no-prompt", "--deny-read", "--deny-write", "--deny-net", "--deny-env", "--deny-run", "--deny-sys", "--deny-ffi", "--deny-import", "--no-remote", "--no-npm", "--no-config", "--no-code-cache", "--no-lock", "--v8-flags=--max-old-space-size=160", entry)
+	cache := os.Getenv("CRAB_MODULE_CACHE")
+	args := []string{"run", "--no-prompt", "--deny-read", "--deny-write", "--deny-net",
+		"--deny-env", "--deny-run", "--deny-sys", "--deny-ffi", "--no-config", "--no-code-cache",
+		"--no-lock", "--v8-flags=--max-old-space-size=160"}
+	if cache == "" {
+		cache = dir
+		args = append(args, "--deny-import", "--no-remote", "--no-npm")
+	} else {
+		if !filepath.IsAbs(cache) || os.MkdirAll(cache, 0700) != nil {
+			return say("The JavaScript module cache is unavailable.")
+		}
+		// npm resolution is separate from HTTPS imports. No lifecycle scripts.
+		args = append(args, "--quiet", "--allow-import=esm.sh:443,jsr.io:443", "--node-modules-dir=none")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, deno, append(args, entry)...)
 	cmd.Dir = dir
-	cmd.Env = []string{"HOME=" + dir, "DENO_DIR=" + dir, "DENO_NO_UPDATE_CHECK=1", "NO_COLOR=1", "TMPDIR=" + dir}
+	cmd.Env = []string{"HOME=" + dir, "DENO_DIR=" + cache, "DENO_NO_UPDATE_CHECK=1",
+		"NO_COLOR=1", "TMPDIR=" + dir, "NPM_CONFIG_REGISTRY=https://registry.npmjs.org/"}
 	var output limitedLog
 	cmd.Stderr = &output
 	err = w.exchange(ctx, cmd, encoded)

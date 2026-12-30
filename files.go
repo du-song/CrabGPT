@@ -49,6 +49,11 @@ func fileOperation(ctx context.Context, op, kind string, data []byte) ([]byte, e
 	cmd := exec.CommandContext(ctx, python, "-I", "-B", "-c", fileHelper, op, kind)
 	cmd.Dir = dir
 	cmd.Env = []string{"HOME=" + dir, "TMPDIR=" + dir, "LANG=C.UTF-8", "PATH=/usr/bin:/bin"}
+	if op == "read" && kind == "pdf" {
+		if path := os.Getenv("CRAB_TESSDATA"); filepath.IsAbs(path) {
+			cmd.Env = append(cmd.Env, "CRAB_TESSDATA="+path, "OMP_THREAD_LIMIT=1")
+		}
+	}
 	cmd.Stdin = bytes.NewReader(data)
 	return cmd.Output()
 }

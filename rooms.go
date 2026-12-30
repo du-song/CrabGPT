@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -184,6 +185,9 @@ func (m *mailbox) changeRoom(j job, mode string, stamp int64) error {
 	switch mode {
 	case "on":
 		notice = "CrabGPT is on for everyone here. I send messages and supported attachments to OpenAI to answer. Files are shared within this group and saved on the bridge host. Start a message with @ to skip me. The owner can type /crab off."
+		if os.Getenv("CRAB_TRANSCRIPTS") == "1" {
+			notice += " Messages, voice transcripts and replies are saved locally. Members can search this group’s history with /recall. Only the owner can clear it with /reset."
+		}
 	case "off":
 		notice = "CrabGPT is off for this group."
 	case "private":
@@ -208,6 +212,13 @@ func (m *mailbox) changeRoom(j job, mode string, stamp int64) error {
 	return nil
 }
 
+func (b *bridge) resetGroup(j job, d *desk) string {
+	if !j.literal("/reset") || !own(j.sender, b.client.Store.GetJID(), b.client.Store.GetLID()) {
+		return "Only the linked account can clear shared history."
+	}
+	return d.memory("/reset", "")
+}
+
 // Group conversations share only this activation's history and workspace.
 // They never touch the private session controller or a scheduler.
 func (b *bridge) runGroup(ctx context.Context, j job, d *desk) (result, error) {
@@ -223,7 +234,7 @@ func (b *bridge) runGroup(ctx context.Context, j job, d *desk) (result, error) {
 	return b.process(ctx, j, d, &sessions{})
 }
 
-const groupHelp = "CrabGPT can chat, search the public web, work with this group’s files and create images or documents. Private sessions, host controls, code, memory settings and schedules aren’t available here. Start a message with @ to skip me."
+const groupHelp = "CrabGPT can chat, search the public web, work with this group’s files and create images or documents. JavaScript needs an enabled workspace and a typed request. Private sessions, host controls, memory settings and schedules aren’t available here. Start a message with @ to skip me."
 
 func groupAction(cmd string) bool {
 	if formats[cmd] != "" {

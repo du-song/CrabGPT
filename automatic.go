@@ -54,6 +54,8 @@ func healthRequest(j job) bool {
 // A worker owns its snapshot. Mutations based on model output return to the
 // inbox owner so cancellation and subsequent resets take precedence.
 type changes struct {
+	entry    *exchange
+	problem  func(error)
 	apply    func(*desk) result
 	turn     *turn
 	model    bool
@@ -137,7 +139,7 @@ func (p *automaticPool) enqueue(ctx context.Context, j job, d *desk, coding bool
 	a.view.models = slices.Clone(d.models)
 	a.view.prefs.Notes = slices.Clone(d.prefs.Notes)
 	a.view.prefs.History = nil
-	a.view.pending = &changes{progress: func(cmd string) {
+	a.view.pending = &changes{problem: p.m.problem, progress: func(cmd string) {
 		if child.Err() != nil {
 			return
 		}
@@ -187,21 +189,47 @@ func (p *automaticPool) release(a *automaticJob) {
 // controls don't need a slot. No goroutine is started for waiting requests.
 func (p *automaticPool) launch() {
 	for p.active < 4 && len(p.queue) > 0 {
-		i := 0
-		if p.active == 3 {
-			i = slices.IndexFunc(p.queue, func(a *automaticJob) bool {
-				j := a.j
-				return a.ctx.Err() != nil || (j.plain() && len(j.prompt) <= 300 && !strings.HasPrefix(j.prompt, "/") && parseWeb(j.prompt).mode == "")
-			})
-			if i < 0 {
-				return
+		seen := make(map[*desk]bool)
+		i := slices.IndexFunc(p.queue, func(a *automaticJob) bool {
+			if a.ctx.Err() != nil {
+				return true
 			}
+			if a.live.archive != nil {
+				if a.live.busy || seen[a.live] {
+					return false
+				}
+				seen[a.live] = true
+			}
+			j := a.j
+			return p.active < 3 || (j.plain() && len(j.prompt) <= 300 && !strings.HasPrefix(j.prompt, "/") && parseWeb(j.prompt).mode == "")
+		})
+		if i < 0 {
+			return
 		}
 		a := p.queue[i]
 		p.queue = slices.Delete(p.queue, i, i+1)
 		if a.ctx.Err() != nil {
 			p.release(a)
 			continue
+		}
+		if d := a.live; d.archive != nil {
+			d.busy = true
+			if d.epoch != a.view.epoch {
+				// A queued pre-reset message must not re-enter the new history.
+				p.active++
+				a.reply = say("Skipped an older request because the chat context changed.")
+				p.done <- a
+				continue
+			}
+			// Refresh after the preceding reply has committed, including its file selection.
+			pending := a.view.pending
+			a.view = *d
+			a.beforeAnswer, a.beforeDoc, a.beforeID = d.lastAnswer, d.document, d.activeID
+			a.view.history = slices.Clone(d.history)
+			a.view.models = slices.Clone(d.models)
+			a.view.prefs.Notes = slices.Clone(d.prefs.Notes)
+			a.view.prefs.History = nil
+			a.view.pending = pending
 		}
 		p.active++
 		p.m.stage(a.id, "working")
@@ -220,6 +248,13 @@ func (p *automaticPool) launch() {
 			}
 			if ctx.Err() == nil {
 				r = a.view.retain(r)
+				if e := a.view.pending.entry; e != nil && a.view.pending.apply == nil {
+					if e.output == 0 && (len(r.file.data) > 0 || len(r.picture) > 0) && (!r.resend || a.view.activeID != a.beforeID) {
+						e.output = a.view.activeID
+					}
+					e.complete(r)
+					r.entry = e
+				}
 			}
 			a.reply = r
 			// The channel holds all four completions, even on shutdown.
@@ -230,6 +265,7 @@ func (p *automaticPool) launch() {
 
 func (p *automaticPool) finish(a *automaticJob) {
 	p.active--
+	a.live.busy = false
 	defer p.launch()
 	defer p.release(a)
 	if a.ctx.Err() != nil {
@@ -238,6 +274,9 @@ func (p *automaticPool) finish(a *automaticJob) {
 	}
 	d, v, r := a.live, &a.view, a.reply
 	delta := v.pending
+	if d.archive != nil && d.epoch != v.epoch {
+		r = say("Skipped an older request because the chat context changed.")
+	}
 	if delta.apply != nil {
 		if d.epoch != v.epoch || (delta.model && a.j.seq < d.selection) {
 			r = say("Skipped an older request because the chat settings changed.")
