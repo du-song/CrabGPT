@@ -123,7 +123,7 @@ func queuedVoice(t *testing.T, solo bool) (*roomFixture, job) {
 	from := f.guest
 	if solo {
 		f.activateSolo(t)
-		from = f.owner
+		from = f.lid
 	} else {
 		f.send(f.owner, "/crab on")
 		if err := f.mail.flush(t.Context(), func(context.Context, delivery) bool { return true }); err != nil {
@@ -132,16 +132,37 @@ func queuedVoice(t *testing.T, solo bool) (*roomFixture, job) {
 	}
 	m := f.message(from, "")
 	m.Info.PushName = "Rin"
-	yes := true
-	m.Message = &waE2E.Message{AudioMessage: &waE2E.AudioMessage{PTT: &yes}}
+	yes, seconds, earlier, url := true, uint32(17), "earlier", "private"
+	m.Message = &waE2E.Message{AudioMessage: &waE2E.AudioMessage{
+		PTT: &yes, Seconds: &seconds, URL: &url, MediaKey: []byte("private"),
+		ContextInfo: &waE2E.ContextInfo{StanzaID: &earlier},
+	}}
 	f.handle(m)
 	return f, f.get(t)
+}
+
+func voiceQuote(t *testing.T, item delivery, id string, sender types.JID) string {
+	t.Helper()
+	msg, err := item.textMessage()
+	text := msg.GetExtendedTextMessage()
+	ref := text.GetContextInfo()
+	audio := ref.GetQuotedMessage().GetAudioMessage()
+	if err != nil || item.kind != "transcript" || ref.GetStanzaID() != id || ref.GetParticipant() != sender.String() {
+		t.Fatal("transcript must reply to the original speaker's voice note", err)
+	}
+	if !audio.GetPTT() || audio.GetSeconds() != 17 || audio.GetURL() != "" || audio.MediaKey != nil || audio.ContextInfo != nil {
+		t.Fatal("expected only a voice note preview")
+	}
+	if !isBridgeReply(text.GetText()) {
+		t.Fatal("transcript could re-enter the inbox")
+	}
+	return strings.TrimPrefix(text.GetText(), replyPrefix)
 }
 
 func TestVoiceEchoBeforeAnswer(t *testing.T) {
 	t.Setenv("CRAB_TRANSCRIPTS", "1")
 	f, j := queuedVoice(t, false)
-	j.prompt = "明天几点出发？"
+	j.prompt = "明天几点出发？\r\n八点吗？"
 	f.mail.reaction(j, "⚙️")
 	for range 2 {
 		if err := f.mail.echoVoice(t.Context(), &j); err != nil {
@@ -152,10 +173,11 @@ func TestVoiceEchoBeforeAnswer(t *testing.T) {
 		t.Fatal("missing or repeated echo")
 	}
 	if err := f.mail.flush(t.Context(), func(_ context.Context, item delivery) bool {
-		if item.j.outID != j.echoIDs[0] || item.j.to != j.to || item.j.sender != j.sender || item.j.id != j.id || item.final != "-" || string(item.data) != "Transcript · Rin\n"+j.prompt {
+		body := voiceQuote(t, item, j.id, f.guest)
+		if item.j.outID != j.echoIDs[0] || item.j.to != j.to || item.j.sender != j.sender || item.j.id != j.id || item.final != "-" || body != "Transcript · Rin\n> 明天几点出发？\n> 八点吗？" {
 			t.Fatal("wrong transcript or destination")
 		}
-		f.send(f.owner, replyPrefix+string(item.data))
+		f.send(f.owner, replyPrefix+body)
 		return true
 	}); err != nil {
 		t.Fatal(err)
@@ -176,6 +198,15 @@ func TestVoiceEchoBeforeAnswer(t *testing.T) {
 	if f.mail.count("transcript", "kind='voice' AND answer=?", answer.text) != 1 || f.mail.count("outgoing", "target=? AND final='✅'", j.id) != 1 {
 		t.Fatal("lost answer or duplicate transcript")
 	}
+	if err := f.mail.flush(t.Context(), func(_ context.Context, item delivery) bool {
+		msg, err := item.textMessage()
+		if err != nil || msg.GetConversation() != replyPrefix+answer.text {
+			t.Fatal("expected a separate, ordinary answer", err)
+		}
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
 	follow := job{account: j.account, to: j.to, room: j.room, seq: j.seq + 1, reply: &waE2E.ContextInfo{StanzaID: &j.echoIDs[0]}}
 	if _, err := d.resolveReply(t.Context(), &follow); err != nil || len(d.history) != 1 || !strings.Contains(d.history[0].Question, j.prompt) || !strings.Contains(d.history[0].Question, "earlier user message") {
 		t.Fatal("echo was not linked to the voice note", err)
@@ -194,11 +225,11 @@ func TestVoiceEchoSoloAndCancellation(t *testing.T) {
 	}
 	var heard string
 	if err := f.mail.flush(t.Context(), func(_ context.Context, item delivery) bool {
-		body := string(item.data)
-		if item.j.to != j.to || item.j.room != 0 || !strings.HasPrefix(body, "Transcript\n") || len([]rune(body)) > 3800 {
+		body := voiceQuote(t, item, j.id, f.lid)
+		if item.j.to != j.to || item.j.room != 0 || !strings.HasPrefix(body, "Transcript\n> ") || len([]rune(body)) > 3800 {
 			t.Fatal("incorrect solo transcript")
 		}
-		heard += strings.TrimPrefix(body, "Transcript\n")
+		heard += strings.TrimPrefix(body, "Transcript\n> ")
 		return true
 	}); err != nil {
 		t.Fatal(err)

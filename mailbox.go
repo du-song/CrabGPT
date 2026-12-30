@@ -154,6 +154,14 @@ func (m *mailbox) next(owner job) (job, string, error) {
 	if (decoded.literal("apply bridge update") || decoded.reviewControl()) && time.Since(time.Unix(received, 0)) > 5*time.Minute {
 		return j, "expired", nil
 	}
+	// Solo replay uses the account for authorization. Keep the original
+	// participant (which can be a linked ID) for the WhatsApp quote.
+	if decoded.voice != nil && j.room == 0 && sender != "" {
+		decoded.sender, err = types.ParseJID(sender)
+		if err != nil {
+			return j, status, err
+		}
+	}
 	decoded.seq = j.seq
 	decoded.displayName = j.displayName
 	return decoded, status, nil
@@ -172,6 +180,34 @@ func queuePart(tx *sql.Tx, j job, kind, name string, body []byte, final string) 
 	_, err := tx.Exec("INSERT INTO outgoing(account,dest,mid,topic,kind,filename,target,final,body,ts,room,sender,excerpt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		j.account.String(), j.to.String(), id, j.topic, kind, name, j.id, final, body, time.Now().Unix(), j.room, j.sender.String(), j.groupExcerpt())
 	return id, err
+}
+
+func (j job) transcriptQuotes() []string {
+	header := "Transcript"
+	if j.room > 0 && j.displayName != "" {
+		header += " · " + j.displayName
+	}
+	prefix := []rune(header + "\n> ")
+	part := append([]rune(nil), prefix...)
+	var parts []string
+	text := strings.ReplaceAll(j.prompt, "\r\n", "\n")
+	for _, r := range strings.ReplaceAll(text, "\r", "\n") {
+		if len(part) == 3800 || (r == '\n' && len(part)+3 >= 3800) {
+			parts = append(parts, string(part))
+			part = append(part[:0], prefix...)
+			if r == '\n' {
+				continue
+			}
+		}
+		part = append(part, r)
+		if r == '\n' {
+			part = append(part, '>', ' ')
+		}
+	}
+	if len(part) > len(prefix) {
+		parts = append(parts, string(part))
+	}
+	return parts
 }
 
 // A transcript is progress, not the answer. Keep the inbox and work rows
@@ -196,19 +232,25 @@ func (m *mailbox) echoVoice(ctx context.Context, j *job) error {
 	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM inbox WHERE seq=? AND status='running' AND room=? AND mid=? AND account=? AND dest=?)", j.seq, j.room, j.id, j.account.String(), j.to.String()).Scan(&active); err != nil || !active {
 		return err
 	}
-	prefix := "Transcript\n"
-	if j.room > 0 && j.displayName != "" {
-		prefix = "Transcript · " + j.displayName + "\n"
+	// Queue only the voice preview. Never embed media keys, download
+	// links or the message the speaker was replying to.
+	quote := &waE2E.ContextInfo{
+		StanzaID: &j.id, Participant: proto.String(j.sender.String()),
+		QuotedMessage: &waE2E.Message{AudioMessage: &waE2E.AudioMessage{
+			PTT: proto.Bool(true), Seconds: j.voice.Seconds, Mimetype: proto.String("audio/ogg; codecs=opus"),
+		}},
 	}
 	var ids []string
-	for text := []rune(j.prompt); len(text) > 0; {
-		n := min(len(text), 3800-len([]rune(prefix)))
-		id, err := queuePart(tx, *j, "text", "", []byte(prefix+string(text[:n])), "-")
+	for _, text := range j.transcriptQuotes() {
+		body, err := proto.Marshal(&waE2E.ExtendedTextMessage{Text: &text, ContextInfo: quote})
+		if err != nil {
+			return err
+		}
+		id, err := queuePart(tx, *j, "transcript", "", body, "-")
 		if err != nil {
 			return err
 		}
 		ids = append(ids, id)
-		text = text[n:]
 	}
 	if err = tx.Commit(); err != nil {
 		return err
@@ -374,8 +416,8 @@ func (b *bridge) transmit(ctx context.Context, d delivery) bool {
 		return b.sendFile(ctx, d.j, attachment{d.name, d.data}) == nil
 	case "photo":
 		return b.sendPhoto(ctx, d.j, d.data) == nil
-	case "text":
-		return b.sendText(ctx, d.j, string(d.data))
+	case "transcript", "text":
+		return b.sendText(ctx, d)
 	}
 	return false
 }

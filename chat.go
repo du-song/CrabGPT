@@ -104,6 +104,7 @@ func routeScoped(m *events.Message, phone, lid, group types.JID, now time.Time, 
 		}
 		if audio.GetPTT() {
 			j.voice = audio
+			j.sender = i.Sender.ToNonAD()
 		} else {
 			j.audio = audio
 		}

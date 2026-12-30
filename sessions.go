@@ -15,6 +15,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"google.golang.org/protobuf/proto"
 )
 
 const sessionHelp = featureHelp + `
@@ -607,18 +608,35 @@ func (m *mailbox) sendSessionText(j job, text string) bool {
 	m.problem(err)
 	return err == nil
 }
-func (b *bridge) sendText(ctx context.Context, j job, text string) bool {
+func (d delivery) textMessage() (*waE2E.Message, error) {
+	if d.kind == "transcript" {
+		var msg waE2E.ExtendedTextMessage
+		if err := proto.Unmarshal(d.data, &msg); err != nil {
+			return nil, err
+		}
+		msg.Text = proto.String(replyPrefix + msg.GetText())
+		return &waE2E.Message{ExtendedTextMessage: &msg}, nil
+	}
+	text := replyPrefix + short(string(d.data), 3800)
+	if quoted := d.j.replyContext(); quoted != nil {
+		return &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: &text, ContextInfo: quoted}}, nil
+	}
+	return &waE2E.Message{Conversation: &text}, nil
+}
+
+func (b *bridge) sendText(ctx context.Context, d delivery) bool {
+	j := d.j
 	if !b.allowed(ctx, j) {
 		return false
 	}
-	text = replyPrefix + short(text, 3800)
+	msg, err := d.textMessage()
+	if err != nil {
+		b.mail.problem(err)
+		return false
+	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	msg := &waE2E.Message{Conversation: &text}
-	if quoted := j.replyContext(); quoted != nil {
-		msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: &text, ContextInfo: quoted}}
-	}
-	_, err := b.client.SendMessage(ctx, j.to, msg, whatsmeow.SendRequestExtra{ID: j.outID})
+	_, err = b.client.SendMessage(ctx, j.to, msg, whatsmeow.SendRequestExtra{ID: j.outID})
 	return err == nil
 }
 
