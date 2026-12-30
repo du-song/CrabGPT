@@ -4,6 +4,8 @@ Ask questions, send voice notes, work with files and create images from WhatsApp
 
 **First time here?** Follow the [Linux setup guide](LINUX.md). On a Mac with CrabGPT installed, open `Start.command` and follow the linking instructions. Once connected, open **Message yourself** and send `/gpt hello`.
 
+Work best with ChatGPT subscription. 
+
 ## Choose where to chat
 
 | Where | How to start | Best for |
@@ -104,3 +106,8 @@ On the host, review the changes and run `./Stage.command`. In any group where yo
 ## License
 
 [MIT](LICENSE). The optional whisper.cpp component has its [own license](voice/LICENSE).
+
+
+## AI Use
+
+Obviously created by coding agents. Enjoy this slop at its finest.
