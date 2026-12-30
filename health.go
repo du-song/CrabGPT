@@ -151,7 +151,7 @@ func (b *bridge) activity(j job, ui *sessions) string {
 		}
 		lines = append(lines, "Codex · "+ui.current.label()+" · "+state)
 	} else {
-		lines = append(lines, fmt.Sprintf("Ordinary chat · thread #%d", max(j.topic, 0)))
+		lines = append(lines, "Ordinary chat")
 	}
 	lines = append(lines, b.mail.jobsFor(j, 0, true))
 	if s := b.tasks; s != nil {

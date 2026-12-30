@@ -12,8 +12,7 @@ import (
 )
 
 const featureHelp = `In ordinary chat, just ask
-“New thread Travel” · “Show threads” · “Back to main chat”
-Reply to an earlier answer to continue that topic.
+Reply to a message to ask about it. Use a separate group for each project.
 Slow requests run automatically while you chat.
 “Airplane mode for 4 hours” · “Airplane mode off”
 “What’s running?” · “Show jobs” · “Cancel job 2”

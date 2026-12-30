@@ -134,7 +134,7 @@ func (b *bridge) handle(raw any) {
 func (b *bridge) worker(ctx context.Context) {
 	type conversation struct {
 		account, to types.JID
-		topic       int64
+		room        int64
 	}
 	chats := make(map[conversation]*desk)
 	api := &appServer{}
@@ -208,17 +208,16 @@ func (b *bridge) worker(ctx context.Context) {
 		if !m.startInput(j) {
 			continue
 		}
+		// Every activation is isolated from the solo chat and earlier activations.
+		key := conversation{j.account, j.to, j.room}
+		d := chats[key]
+		if d == nil {
+			d = m.openDesk(j)
+			chats[key] = d
+		}
+		d.expire()
 		if j.room > 0 {
-			// Negative topics are internal. A new activation always gets a
-			// distinct desk, even in the original private group.
-			j.topic = -j.room - 1
-			key := conversation{j.account, j.to, j.topic}
-			d := chats[key]
-			if d == nil {
-				d = m.openDesk(j)
-				chats[key] = d
-			}
-			d.expire()
+			j.topic = -j.room - 1 // Reserved group job scope in the mailbox.
 			if d.recording() && j.literal("/reset") {
 				answer := b.resetGroup(j, d)
 				m.problem(m.deliver(j, say(answer), 0))
@@ -234,24 +233,11 @@ func (b *bridge) worker(ctx context.Context) {
 		}
 		previous := ui.current.ID
 		var reply result
-		if ui.current.ID == "" {
-			reply.text, err = m.chooseTopic(&j)
-		} else if j.to.Server == types.GroupServer {
+		if ui.current.ID != "" && j.to.Server == types.GroupServer {
 			j.topic = -1
 		}
-		key := conversation{j.account, j.to, max(int64(0), j.topic)}
-		d := chats[key]
-		if d == nil {
-			d = m.openDesk(j)
-			chats[key] = d
-		}
-		d.seed(j)
 		restart := false
 		switch {
-		case err != nil:
-			m.problem(err)
-			reply = result{reaction: "⚠️", text: "I couldn’t open that thread. Please try again."}
-		case reply.text != "":
 		case activityRequest(j):
 			reply = say(b.activity(j, ui))
 		case j.literal("check bridge update") || j.literal("check for bridge updates"):

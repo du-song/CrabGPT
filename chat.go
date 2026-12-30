@@ -49,9 +49,7 @@ func routeScoped(m *events.Message, phone, lid, group types.JID, now time.Time, 
 		return j, false
 	}
 	j.id = i.ID
-	if room > 0 || !i.IsGroup {
-		j.reply = replyReference(m.Message, i.Chat.String())
-	}
+	j.reply = replyReference(m.Message, i.Chat.String())
 	j.account = phone.ToNonAD()
 	j.to = j.account
 	if i.IsGroup {

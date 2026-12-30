@@ -30,7 +30,6 @@ type desk struct {
 	// Only the inbox owner commits changes from concurrent requests.
 	pending                  *changes
 	epoch, latest, selection int64
-	shared                   string
 	prefs                    preferences
 	path                     string
 	models                   []string
@@ -49,10 +48,6 @@ func loadDesk(folder string, j job) *desk {
 	}
 	key := sha256.Sum256([]byte(scope))
 	d := &desk{path: filepath.Join(folder, fmt.Sprintf("chat-%x.json", key[:12])), last: time.Now()}
-	if j.topic > 0 {
-		d.shared = d.workspace()
-		d.path = strings.TrimSuffix(d.path, ".json") + fmt.Sprintf("-thread-%d.json", j.topic)
-	}
 	if data, err := os.ReadFile(d.path); err == nil {
 		var p preferences
 		if json.Unmarshal(data, &p) == nil {

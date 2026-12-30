@@ -12,7 +12,7 @@ Ask questions, send voice notes, work with files and create images from WhatsApp
 | **Project group** | Create a WhatsApp group. From the linked account, send `/crab on` as a new message. Everyone can then ask directly. | Voice notes, photos, files and shared work |
 | **Optional solo group** | Designate one group during [setup](LINUX.md#configure-and-switch-over) and keep yourself as its only member. Ask directly. | Group tools plus reminders, saved preferences, model selection and Codex sessions |
 
-**Use one group per project.** For example, keep renovation plans in one group and travel bookings in another. Each has its own conversation and files. Upload a file again if you need it in both. You can keep a project group to yourself or invite others.
+**Use one group per project.** For example, keep renovation plans in one group and travel bookings in another. Each has its own conversation and files. Using WhatsApp Reply keeps you in that conversation. Upload a file again if you need it in both. You can keep a project group to yourself or invite others.
 
 The optional solo group is a special CrabGPT setting. Creating a group with only yourself and sending `/crab on` gives you a regular project group. You can skip the solo group entirely.
 
@@ -81,8 +81,6 @@ These features are available in the designated one-person group. Keep it separat
 | Check the connection | “Bridge health” or “What’s running?” |
 
 For a longer task, try “In the background, compare train routes from Lisbon to Porto.” For reminders, wait for a task number and check the time zone. Keep the host online. Scheduled tasks cannot open your chat files or private accounts.
-
-**Lost context after replying?** In the solo group, a reply can switch CrabGPT to another conversation while all messages still appear in the same WhatsApp chat. Send `/threads` as a new message to see which one is active. Send `/thread main` to return. This only happens in the designated solo group.
 
 ### Coding with Codex
 

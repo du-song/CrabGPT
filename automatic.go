@@ -306,11 +306,7 @@ func (p *automaticPool) finish(a *automaticJob) {
 	}
 	if a.j.room == 0 && time.Since(a.start) > 15*time.Second && r.text != "" && r.reaction != "-" {
 		r.reaction = completion(r)
-		label := fmt.Sprintf("Job #%d", a.id)
-		if a.j.topic > 0 {
-			label += fmt.Sprintf(" · thread #%d", a.j.topic)
-		}
-		r.text = label + "\n" + r.text
+		r.text = fmt.Sprintf("Job #%d\n%s", a.id, r.text)
 	}
 	if err := p.m.deliver(a.j, r, a.id); err != nil && !errors.Is(err, context.Canceled) {
 		p.m.problem(err)

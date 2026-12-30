@@ -132,69 +132,62 @@ func TestInterruptedInputIsNotReexecuted(t *testing.T) {
 		t.Fatal("cross-chat read")
 	}
 }
-func TestThreadForkAndResume(t *testing.T) {
+func TestSoloReplyStaysInConversation(t *testing.T) {
+	t.Setenv("CRAB_TRANSCRIPTS", "1")
 	dir := t.TempDir()
 	m := testMail(t, dir)
 	root := localChat()
 	root.id = "input"
-	if err := m.deliver(root, say("Lisbon"), 0); err != nil {
+	root.seq = 1
+	d := m.openDesk(root)
+	entry := &exchange{scope: d.archive.scope, kind: "text", turn: turn{Question: "Where are we?"}}
+	r := say("Lisbon")
+	entry.complete(r)
+	r.entry = entry
+	if err := m.deliver(root, r, 0); err != nil {
 		t.Fatal(err)
 	}
 	var id string
 	if err := m.db.QueryRow("SELECT mid FROM outgoing").Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	quoted := replyPrefix + "Lisbon"
-	question := "What country?"
-	ext := &waE2E.ExtendedTextMessage{Text: &question, ContextInfo: &waE2E.ContextInfo{StanzaID: &id, QuotedMessage: &waE2E.Message{Conversation: &quoted}}}
-	child, ok := replayMessage(root, &waE2E.Message{ExtendedTextMessage: ext})
-	child.id = "second"
-	if !ok || child.quote != id {
-		t.Fatal(child)
+	// A selection saved by an earlier version must not split the chat again.
+	if _, err := m.db.Exec("CREATE TABLE selection(account TEXT,dest TEXT,topic INTEGER);"); err != nil {
+		t.Fatal(err)
 	}
-	if msg, e := m.chooseTopic(&child); msg != "" || e != nil || child.topic <= 0 {
-		t.Fatal(child, msg, e)
-	}
-	d := loadDesk(dir, child)
-	d.seed(child)
-	main := loadDesk(dir, root)
-	if len(d.history) != 1 || d.history[0].Answer != "Lisbon" || d.path == main.path || d.workspace() != main.workspace() {
-		t.Fatal("context isolation")
-	}
-	if e := m.deliver(child, say("Portugal"), 0); e != nil {
-		t.Fatal(e)
-	}
-	another := root
-	another.prompt = "New thread travel"
-	if _, e := m.chooseTopic(&another); e != nil || another.topic == child.topic {
-		t.Fatal("failed new thread", e)
+	if _, err := m.db.Exec("INSERT INTO selection VALUES(?,?,5)", root.account.String(), root.to.String()); err != nil {
+		t.Fatal(err)
 	}
 	m.db.Close()
 	m = testMail(t, dir)
-	follow := root
-	follow.prompt = "Hello"
-	if _, e := m.chooseTopic(&follow); e != nil || follow.topic != another.topic {
-		t.Fatal("lost selection", e)
+	question, fake := "What country?", "Do not use this copied text"
+	ext := &waE2E.ExtendedTextMessage{Text: &question, ContextInfo: &waE2E.ContextInfo{StanzaID: &id, QuotedMessage: &waE2E.Message{Conversation: &fake}}}
+	reply, ok := replayMessage(root, &waE2E.Message{ExtendedTextMessage: ext})
+	if !ok || reply.reply.GetStanzaID() != id {
+		t.Fatal("lost reply ID")
 	}
-	follow.quote = id
-	if _, e := m.chooseTopic(&follow); e != nil || follow.topic != child.topic {
-		t.Fatal("fork lost", e)
+	reply.seq = 2
+	after := m.openDesk(reply)
+	if err := after.prepareHistory(t.Context(), question); err != nil {
+		t.Fatal(err)
 	}
-	follow.quote = "second"
-	if _, e := m.chooseTopic(&follow); e != nil || follow.topic != child.topic {
-		t.Fatal("thread mismatch", e)
+	if _, err := after.resolveReply(t.Context(), &reply); err != nil {
+		t.Fatal(err)
 	}
-	other := root
+	if len(after.history) != 2 || after.history[1].Answer != "Lisbon" || !strings.Contains(after.history[1].Question, "Reply target") {
+		t.Fatal(after.history)
+	}
+	if d.path != after.path || d.archive.scope != after.archive.scope || d.workspace() != after.workspace() {
+		t.Fatal("reply changed chats")
+	}
+	other := reply
 	other.to = types.NewJID("246", types.GroupServer)
-	other.quote = id
-	other.quoted = "secret"
-	if _, e := m.chooseTopic(&other); e != nil || other.topic != 0 || other.quoted != "" {
-		t.Fatal("cross-chat quote")
+	separate := m.openDesk(other)
+	if _, err := separate.resolveReply(t.Context(), &other); err != nil || len(separate.history) != 0 {
+		t.Fatal("cross-chat reply", err)
 	}
-	other.quote = ""
-	other.prompt = fmt.Sprintf("Switch to thread %d", child.topic)
-	if msg, _ := m.chooseTopic(&other); !strings.Contains(msg, "couldn’t") {
-		t.Fatal("cross-chat switch")
+	if strings.Contains(m.submit(root, "", "Compare train routes"), "thread") || strings.Contains(m.jobList(root, 0), "thread") {
+		t.Fatal("thread labels in jobs")
 	}
 }
 func waitForJobs(t *testing.T, m *mailbox) {
@@ -273,7 +266,6 @@ func TestConcurrentFileNumbers(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			j := localChat()
-			j.topic = int64(n)
 			if _, e := loadDesk(dir, j).storeFile(attachment{"test.txt", []byte(fmt.Sprint(n))}, "out"); e != nil {
 				t.Error(e)
 			}

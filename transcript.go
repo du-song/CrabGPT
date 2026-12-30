@@ -19,7 +19,7 @@ import (
 )
 
 // Entries live outside the file workspace and outlast mailbox deduplication.
-// scope includes account, destination, room activation and private topic.
+// Scope includes the account, destination and group activation.
 const transcriptSchema = `
 CREATE TABLE IF NOT EXISTS transcript (
  scope TEXT NOT NULL, seq INTEGER NOT NULL, ts INTEGER NOT NULL, kind TEXT NOT NULL,

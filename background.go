@@ -56,32 +56,28 @@ func (m *mailbox) submit(j job, model, prompt string) string {
 	}
 	id, _ := r.LastInsertId()
 	m.reaction(j, "⏳")
-	return fmt.Sprintf("Queued job #%d in thread #%d. I’ll send the result here. Say “show jobs” or “cancel job %d”.", id, j.topic, id)
+	return fmt.Sprintf("Queued job #%d. I’ll send the result here. Say “show jobs” or “cancel job %d”.", id, id)
 }
 func (m *mailbox) jobList(j job, id int64) string {
 	return m.jobsFor(j, id, false)
 }
 func (m *mailbox) jobsFor(j job, id int64, activeOnly bool) string {
-	rows, err := m.db.Query("SELECT id,topic,stage,ts,finished FROM work WHERE account=? AND dest=? AND topic>=-1 AND (?=0 OR id=?) AND (?=0 OR finished=0) ORDER BY finished=0 DESC,id DESC LIMIT 20", j.account.String(), j.to.String(), id, id, activeOnly)
+	rows, err := m.db.Query("SELECT id,stage,ts,finished FROM work WHERE account=? AND dest=? AND topic>=-1 AND (?=0 OR id=?) AND (?=0 OR finished=0) ORDER BY finished=0 DESC,id DESC LIMIT 20", j.account.String(), j.to.String(), id, id, activeOnly)
 	if err != nil {
 		return "Couldn’t check jobs."
 	}
 	defer rows.Close()
 	var lines []string
 	for rows.Next() {
-		var n, thread, start, end int64
+		var n, start, end int64
 		var stage string
-		if rows.Scan(&n, &thread, &stage, &start, &end) != nil {
+		if rows.Scan(&n, &stage, &start, &end) != nil {
 			break
 		}
 		if end == 0 {
 			end = time.Now().Unix()
 		}
-		scope := fmt.Sprintf("thread #%d", thread)
-		if thread < 0 {
-			scope = "session tool"
-		}
-		lines = append(lines, fmt.Sprintf("#%d · %s · %s · %s", n, stage, scope, time.Duration(max(0, end-start))*time.Second))
+		lines = append(lines, fmt.Sprintf("#%d · %s · %s", n, stage, time.Duration(max(0, end-start))*time.Second))
 	}
 	if rows.Err() != nil {
 		return "Couldn’t check jobs."
@@ -178,7 +174,7 @@ func (m *mailbox) startWork(ctx context.Context, owner job, run func(context.Con
 				return
 			}
 			res.reaction = completion(res)
-			res.text = fmt.Sprintf("Job #%d · thread #%d\n%s", w.id, w.j.topic, res.text)
+			res.text = fmt.Sprintf("Job #%d\n%s", w.id, res.text)
 			err := m.deliver(w.j, res, w.id)
 			if err != nil && !errors.Is(err, context.Canceled) {
 				m.problem(err)
@@ -313,7 +309,7 @@ func (m *mailbox) researchCommand(j job, model, arg string) result {
 	var id int64
 	err := m.db.QueryRow("SELECT id FROM work WHERE account=? AND dest=? AND topic=? AND finished=0 AND prompt LIKE '/research %' ORDER BY id DESC LIMIT 1", j.account.String(), j.to.String(), j.topic).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return say("No active research in this thread. Say “show jobs” to see other work.")
+		return say("No active research in this chat. Say “show jobs” to see other work.")
 	}
 	if err != nil {
 		m.problem(err)

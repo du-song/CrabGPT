@@ -34,9 +34,6 @@ type savedFile struct {
 }
 
 func (d *desk) workspace() string {
-	if d.shared != "" {
-		return d.shared
-	}
 	return filepath.Join(filepath.Dir(d.path), "workspaces", strings.TrimSuffix(filepath.Base(d.path), ".json"))
 }
 func safeFilename(name string) string {

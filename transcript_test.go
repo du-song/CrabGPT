@@ -171,7 +171,7 @@ func TestTranscriptBeyondTwentyAndRestart(t *testing.T) {
 			t.Fatal(q, v, err)
 		}
 	}
-	for _, change := range []func(*job){func(j *job) { j.topic = 5 }, func(j *job) { j.room = 1 }, func(j *job) { j.account.User = "567" }, func(j *job) { j.to = j.account }} {
+	for _, change := range []func(*job){func(j *job) { j.room = 1 }, func(j *job) { j.account.User = "567" }, func(j *job) { j.to = j.account }} {
 		other := j
 		change(&other)
 		isolated := m.openDesk(other)

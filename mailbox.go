@@ -48,9 +48,6 @@ func openMailbox(folder string) (*mailbox, error) {
 	_, err = db.Exec(`
  CREATE TABLE IF NOT EXISTS inbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT, dest TEXT, mid TEXT, body BLOB, status TEXT DEFAULT 'queued', ts INTEGER, UNIQUE(account,dest,mid));
  CREATE TABLE IF NOT EXISTS outgoing (seq INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT,dest TEXT,mid TEXT UNIQUE,topic INTEGER,kind TEXT,filename TEXT,target TEXT,final TEXT,body BLOB,ts INTEGER,attempts INTEGER DEFAULT 0,due INTEGER DEFAULT 0);
- CREATE TABLE IF NOT EXISTS anchors (account TEXT,dest TEXT,mid TEXT,topic INTEGER,ts INTEGER,PRIMARY KEY(account,dest,mid));
- CREATE TABLE IF NOT EXISTS topics (id INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT,dest TEXT,title TEXT,root TEXT,UNIQUE(account,dest,root));
- CREATE TABLE IF NOT EXISTS selection(account TEXT,dest TEXT,topic INTEGER,PRIMARY KEY(account,dest));
  CREATE TABLE IF NOT EXISTS work (id INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT,dest TEXT,topic INTEGER,model TEXT,mid TEXT,prompt TEXT,stage TEXT,ts INTEGER,retry INTEGER DEFAULT 0,finished INTEGER DEFAULT 0);
  CREATE TABLE IF NOT EXISTS reactions(seq INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT,dest TEXT,target TEXT,emoji TEXT,ts INTEGER,due INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,UNIQUE(account,dest,target));
  CREATE TABLE IF NOT EXISTS service (key TEXT PRIMARY KEY,value TEXT);
@@ -185,18 +182,8 @@ func (m *mailbox) deliver(j job, r result, workID int64) error {
 			return context.Canceled
 		}
 	}
-	anchor := func(id string) error {
-		if id == "" || j.topic < 0 || j.room != 0 {
-			return nil
-		}
-		_, err := tx.Exec("INSERT OR IGNORE INTO anchors VALUES(?,?,?,?,?)", a, d, id, j.topic, now)
-		return err
-	}
-	if err = anchor(j.id); err != nil {
-		return err
-	}
 	index := func(mid string, answer bool, file int) error {
-		if j.seq == 0 || mid == "" || (j.room == 0 && j.to != j.account) {
+		if j.seq == 0 || mid == "" {
 			return nil
 		}
 		_, e := tx.Exec("INSERT INTO reply_index(scope,mid,seq,answer,file_id) VALUES(?,?,?,?,?)", r.entry.scope, mid, j.seq, answer, file)
@@ -216,7 +203,7 @@ func (m *mailbox) deliver(j job, r result, workID int64) error {
 				return err
 			}
 		}
-		return anchor(id)
+		return nil
 	}
 	if len(r.picture) > 0 {
 		err = add("photo", "", r.picture)
@@ -360,7 +347,6 @@ func (m *mailbox) cleanup(now time.Time) {
 	// Remove deduplication keys, expired references and completed job metadata.
 	for _, q := range []string{
 		"DELETE FROM inbox WHERE status='done' AND ts<?",
-		"DELETE FROM anchors WHERE ts<?",
 		"DELETE FROM work WHERE finished>0 AND finished<?",
 	} {
 		_, err := m.db.Exec(q, now.Add(-30*24*time.Hour).Unix())
