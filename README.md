@@ -4,7 +4,7 @@ Ask questions, send voice notes, work with files and create images from WhatsApp
 
 **First time here?** Follow the [Linux setup guide](LINUX.md). On a Mac with CrabGPT installed, open `Start.command` and follow the linking instructions. Once connected, open **Message yourself** and send `/gpt hello`.
 
-Work best with ChatGPT subscription. 
+This was made to use ChatGPT on a plane free WiFi (official ChatGPT for WhatsApp is EU only atm).  
 
 ## Choose where to chat
 
