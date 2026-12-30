@@ -46,7 +46,9 @@ func TestTranscriptConversation(t *testing.T) {
 	cli := historyModel(t)
 	f := newRoomFixture(t)
 	f.send(f.owner, "/crab on")
-	f.send(f.guest, "Which one?")
+	first := f.message(f.guest, "Which one?")
+	first.Info.PushName = "Sylvie"
+	f.handle(first)
 	j := f.get(t)
 	d := f.mail.openDesk(j)
 	t.Setenv("CRAB_RUN_WORKSPACE", filepath.Base(d.workspace()))
@@ -59,7 +61,10 @@ func TestTranscriptConversation(t *testing.T) {
 	}
 	send := func(msg string) { f.send(f.guest, msg); enqueue(f.get(t)) }
 	enqueue(j)
-	send("Red please")
+	second := f.message(f.guest, "Red please")
+	second.Info.PushName = "Syd"
+	f.handle(second)
+	enqueue(f.get(t))
 	if p.active != 1 || len(p.queue) != 1 {
 		t.Fatal("follow-up ran early")
 	}
@@ -84,7 +89,10 @@ func TestTranscriptConversation(t *testing.T) {
 			}
 		}
 	}
-	check("Red or green?", j.speaker())
+	check("Red or green?", j.speaker(), "Sylvie", "\"DisplayName\":\"Syd\"")
+	if f.mail.count("inbox", "display_name!=''") != 0 {
+		t.Fatal("completed messages kept redundant names")
+	}
 	send("/run return 915+2")
 	if got := takeAutomatic(t, &p).reply.text; got != "917" {
 		t.Fatal(got)

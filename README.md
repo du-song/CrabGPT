@@ -34,7 +34,7 @@ Send a **voice note up to three minutes** instead of typing a question. With con
 
 ## How groups work
 
-- **Everyone shares the conversation.** CrabGPT uses a different label for each speaker so it can follow who said what. It doesn’t automatically give the model WhatsApp names or phone numbers. Start a message or caption with `@` to skip CrabGPT.
+- **Everyone shares the conversation.** CrabGPT can address you by your WhatsApp display name. If a message omits it, CrabGPT checks the sender’s cached WhatsApp profile. It sends the display name to the model with a group-specific label so it can tell people with the same name apart. When history is enabled, names are saved with messages. Phone numbers and private address-book names aren’t used as speaker names. Start a message or caption with `@` to skip CrabGPT.
 - **When someone joins a one-person group**, CrabGPT starts a separate shared conversation. Your solo files, history, settings and reminders stay separate. When you’re alone again, your solo conversation resumes.
 - **New members of an existing shared group** can ask for saved files and history from before they joined. Use a new group if you want a clean start.
 - **To stop replies**, send `/crab off` from the linked account. This ends shared work and reminders. Turning CrabGPT back on starts fresh for shared groups. Your solo conversation and reminders can resume when you’re alone. Earlier files and transcripts remain on the host.

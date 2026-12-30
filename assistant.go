@@ -440,7 +440,7 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 			b.mail.reaction(j, "🎨")
 		}
 	}
-	opt := requestOptions{member: j.speaker(), model: d.prefs.Model, generate: j.to.Server == types.GroupServer && len(photo) == 0}
+	opt := requestOptions{speaker: j.speakerInfo(), model: d.prefs.Model, generate: j.to.Server == types.GroupServer && len(photo) == 0}
 	history := d.history
 	prompt := j.prompt
 	if in.Action == "search" {
@@ -489,10 +489,7 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 	if len(r.picture) == 0 {
 		d.lastAnswer = r.text
 	}
-	question := j.prompt
-	if j.room > 0 {
-		question = opt.member + " · " + question
-	}
+	question := j.attributed(j.prompt)
 	if !d.recording() && !standalone && opt.document == "" && len(photo) == 0 && d.remember(question, text) != nil {
 		text += "\nCouldn’t save the new history."
 	}

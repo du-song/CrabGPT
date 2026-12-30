@@ -46,6 +46,7 @@ type job struct {
 	id, quote, quoted, outID, excerpt string
 	seq, topic, room                  int64
 	sender                            types.JID
+	displayName                       string
 	account, to                       types.JID
 	voice                             *waE2E.AudioMessage
 	audio                             *waE2E.AudioMessage
@@ -123,6 +124,7 @@ func (b *bridge) handle(raw any) {
 			b.mail.problem(b.mail.airplane(j, req, now))
 			return
 		}
+		j.displayName = b.profileName(b.ctx, j, m.Info.PushName)
 		b.mail.problem(b.mail.push(j, m.Message))
 	}
 }

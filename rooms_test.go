@@ -583,3 +583,133 @@ func TestSharedJobsScopedByActivation(t *testing.T) {
 		t.Fatal("leaked job")
 	}
 }
+
+type profileFixture struct {
+	store.ContactStore
+	sender  types.JID
+	contact types.ContactInfo
+	calls   int
+	err     error
+}
+
+func (p *profileFixture) GetContact(_ context.Context, sender types.JID) (types.ContactInfo, error) {
+	p.calls++
+	if sender != p.sender {
+		return types.ContactInfo{}, errors.New("unexpected sender")
+	}
+	return p.contact, p.err
+}
+
+func TestGroupProfileLookup(t *testing.T) {
+	f := newRoomFixture(t)
+	cache := &profileFixture{sender: f.guest, contact: types.ContactInfo{Found: true, PushName: "Rin Maple", FullName: "Confidential full", FirstName: "Confidential first", BusinessName: "Confidential business", RedactedPhone: "+1•••80"}}
+	f.client.Store.Contacts = cache
+	f.client.Store.PushName = "Alex"
+	f.send(f.guest, "inactive")
+	f.send(f.owner, "/crab on")
+	direct := f.message(f.guest, "hello")
+	direct.Info.PushName = "Current Name"
+	f.handle(direct)
+	if j := f.get(t); j.displayName != "Current Name" || cache.calls != 0 {
+		t.Fatal("unnecessary lookup")
+	}
+	f.send(f.lid, "hello")
+	if j := f.get(t); j.displayName != "Alex" || cache.calls != 0 {
+		t.Fatal("wrong linked account profile")
+	}
+	cli := historyModel(t)
+	f.send(f.guest, "Hi there")
+	j := f.get(t)
+	if j.displayName != "Rin Maple" || cache.calls != 1 {
+		t.Fatal("missing profile fallback")
+	}
+	if _, err := f.runGroup(t.Context(), j, loadDesk(f.mail.folder, j)); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{".plan", ".answer"} {
+		body, err := os.ReadFile(cli + suffix)
+		if err != nil || !strings.Contains(string(body), "Rin Maple") || strings.Contains(string(body), "Confidential") || strings.Contains(string(body), "•••") || strings.Contains(string(body), f.guest.User) {
+			t.Fatalf("invalid speaker metadata for %s", suffix)
+		}
+	}
+	for _, profile := range []string{"", "Rin 202 555 0123", "-"} {
+		cache.contact.PushName = profile
+		f.send(f.guest, "hello")
+		if j := f.get(t); j.displayName != "" || j.speaker() == "" {
+			t.Fatal("invalid name replaced with private data")
+		}
+	}
+	cache.contact.PushName = "Old Profile"
+	cache.err = context.Canceled
+	f.send(f.guest, "hello")
+	if j := f.get(t); j.displayName != "" {
+		t.Fatal("lookup failed open")
+	}
+}
+
+func TestGroupDisplayNames(t *testing.T) {
+	for _, name := range []string{"", "-", "12345678", "Alice +1 212 555 0193", "علي ١٢٣٤٥٦٧", "name@host", "Member-aaaaaabb", "A\nB", "a\u202eb", strings.Repeat("x", 49)} {
+		if got := safeDisplayName(name); got != "" {
+			t.Errorf("unsafe name %q", got)
+		}
+	}
+	for _, name := range []string{"Zoë O’Neil", "小林", "Анна", "مريم", "Ari 🦀", "Jae-min", "Alex 2"} {
+		if got := safeDisplayName("  " + name + " "); got != name {
+			t.Errorf("lost name %q", name)
+		}
+	}
+	f := newRoomFixture(t)
+	f.send(f.owner, "/crab on")
+	msg := func(from types.JID, name string) {
+		m := f.message(from, "Hello")
+		m.Info.PushName = name
+		f.handle(m)
+	}
+	msg(f.guest, "Alex")
+	msg(f.lid, "Alex")
+	msg(f.guest, "Sam")
+	msg(f.guest, "")
+	msg(f.guest, "Sam 202-555-0179")
+	dir := f.mail.folder
+	f.mail.db.Close()
+	f.mail = testMail(t, dir)
+	first, second, renamed, missing, phone := f.get(t), f.get(t), f.get(t), f.get(t), f.get(t)
+	if first.displayName != "Alex" || second.displayName != "Alex" || first.speaker() == second.speaker() ||
+		renamed.displayName != "Sam" || first.speaker() != renamed.speaker() || missing.displayName != "" || phone.displayName != "" {
+		t.Fatal("profile names changed group identity or leaked a number")
+	}
+	if renamed.attributed("text") != first.speaker()+" (\"Sam\") · text" || missing.attributed("text") != first.speaker()+" · text" {
+		t.Fatal("incorrect speaker history")
+	}
+	if err := f.mail.deliver(first, say("ok"), 0); err != nil {
+		t.Fatal(err)
+	}
+	f.send(f.owner, "/crab off")
+	if f.mail.count("inbox", "display_name!=''") != 0 {
+		t.Fatal("kept queued names after completion or cancellation")
+	}
+	f.activateSolo(t)
+	msg(f.owner, "Solo")
+	j := f.get(t)
+	if j.speakerInfo() != nil || j.displayName != "" || j.attributed("text") != "text" {
+		t.Fatal("name outside shared group")
+	}
+}
+
+func TestGroupDisplayNameLive(t *testing.T) {
+	if os.Getenv("LIVE_TEST") != "1" {
+		t.Skip()
+	}
+	f := newRoomFixture(t)
+	f.send(f.owner, "/crab on")
+	msg := f.message(f.guest, "What is my WhatsApp display name? Reply with only that name.")
+	const name = "Rin Maple"
+	f.client.Store.Contacts = &profileFixture{sender: f.guest, contact: types.ContactInfo{Found: true, PushName: name}}
+	f.handle(msg)
+	j := f.get(t)
+	d := loadDesk(f.mail.folder, j)
+	r, err := f.runGroup(t.Context(), j, d)
+	if err != nil || !strings.Contains(r.text, name) || strings.Contains(r.text, j.speaker()) || strings.Contains(r.text, f.guest.User) {
+		t.Fatalf("unexpected display name response %q, %v", r.text, err)
+	}
+}

@@ -105,7 +105,7 @@ func (m *mailbox) push(j job, msg *waE2E.Message) error {
 	if err != nil {
 		return err
 	}
-	res, err := m.db.Exec("INSERT OR IGNORE INTO inbox(account,dest,mid,body,ts,room,sender) VALUES(?,?,?,?,?,?,?)", j.account.String(), j.to.String(), j.id, data, time.Now().Unix(), j.room, j.sender.String())
+	res, err := m.db.Exec("INSERT OR IGNORE INTO inbox(account,dest,mid,body,ts,room,sender,display_name) VALUES(?,?,?,?,?,?,?,?)", j.account.String(), j.to.String(), j.id, data, time.Now().Unix(), j.room, j.sender.String(), j.displayName)
 	if err == nil {
 		if n, _ := res.RowsAffected(); n == 1 {
 			m.reaction(j, "👀")
@@ -120,11 +120,11 @@ func (m *mailbox) next(owner job) (job, string, error) {
 	var j job
 	var status, account, dest string
 	var sender string
-	err := m.db.QueryRow(`SELECT i.seq,i.account,i.dest,i.mid,i.body,i.status,i.ts,i.room,i.sender FROM inbox i
+	err := m.db.QueryRow(`SELECT i.seq,i.account,i.dest,i.mid,i.body,i.status,i.ts,i.room,i.sender,i.display_name FROM inbox i
 	LEFT JOIN rooms g ON g.account=i.account AND g.dest=i.dest
 	WHERE i.status IN ('queued','interrupted') AND i.retry<=unixepoch() AND i.account=? AND (
 	(i.room=0 AND (g.mode='private' OR (g.mode IS NULL AND i.dest IN (?,?))))
-	OR (i.room>0 AND g.mode='on' AND g.epoch=i.room)) ORDER BY i.seq LIMIT 1`, owner.account.String(), owner.account.String(), owner.to.String()).Scan(&j.seq, &account, &dest, &j.id, &raw, &status, &received, &j.room, &sender)
+	OR (i.room>0 AND g.mode='on' AND g.epoch=i.room)) ORDER BY i.seq LIMIT 1`, owner.account.String(), owner.account.String(), owner.to.String()).Scan(&j.seq, &account, &dest, &j.id, &raw, &status, &received, &j.room, &sender, &j.displayName)
 	if err == nil && j.room > 0 {
 		j.sender, err = types.ParseJID(sender)
 	}
@@ -155,6 +155,7 @@ func (m *mailbox) next(owner job) (job, string, error) {
 		return j, "expired", nil
 	}
 	decoded.seq = j.seq
+	decoded.displayName = j.displayName
 	return decoded, status, nil
 }
 func (m *mailbox) startInput(j job) bool {
@@ -229,7 +230,7 @@ func (m *mailbox) deliver(j job, r result, workID int64) error {
 				return err
 			}
 		}
-		if _, err = tx.Exec("UPDATE inbox SET body=NULL,status='done' WHERE seq=?", j.seq); err != nil {
+		if _, err = tx.Exec("UPDATE inbox SET body=NULL,display_name='',status='done' WHERE seq=?", j.seq); err != nil {
 			return err
 		}
 	}

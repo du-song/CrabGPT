@@ -110,7 +110,7 @@ func (m *mailbox) cancelJob(j job, id int64) string {
 		_, err = tx.Exec("UPDATE work SET stage='cancelled',prompt='',finished=? WHERE id=?", time.Now().Unix(), id)
 	}
 	if err == nil && auto {
-		_, err = tx.Exec("UPDATE inbox SET body=NULL,status='done' WHERE account=? AND dest=? AND mid=? AND status='running'", j.account.String(), j.to.String(), j.id)
+		_, err = tx.Exec("UPDATE inbox SET body=NULL,display_name='',status='done' WHERE account=? AND dest=? AND mid=? AND status='running'", j.account.String(), j.to.String(), j.id)
 	}
 	if err != nil || tx.Commit() != nil {
 		return "Couldn’t cancel the job."
@@ -228,6 +228,7 @@ func (b *bridge) runWork(ctx context.Context, w workItem) result {
 	if !b.allowed(ctx, w.j) {
 		return result{retry: true}
 	}
+	w.j.displayName = b.profileName(ctx, w.j, "")
 	ctx = m.withReplySkill(ctx, w.j)
 	d := loadDesk(m.folder, w.j)
 	d.prefs = preferences{Model: w.model}
@@ -291,7 +292,7 @@ func (b *bridge) runWork(ctx context.Context, w workItem) result {
 			prompt = "/image " + prompt
 		}
 		var resp response
-		resp, err = query(ctx, nil, prompt, nil, requestOptions{member: w.j.speaker(), model: w.model, document: d.document, generate: in.Action == "image"})
+		resp, err = query(ctx, nil, prompt, nil, requestOptions{speaker: w.j.speakerInfo(), model: w.model, document: d.document, generate: in.Action == "image"})
 		r = result{text: resp.text, picture: resp.picture}
 	default:
 		if kind := formats["/"+in.Action]; kind != "" {

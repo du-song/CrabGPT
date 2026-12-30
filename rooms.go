@@ -9,6 +9,8 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -35,7 +37,7 @@ func migrateRooms(db *sql.DB) error {
 	for _, table := range []string{"inbox", "outgoing", "reactions"} {
 		cols := []string{"room INTEGER NOT NULL DEFAULT 0", "sender TEXT NOT NULL DEFAULT ''"}
 		if table == "inbox" {
-			cols = append(cols, "retry INTEGER NOT NULL DEFAULT 0")
+			cols = append(cols, "retry INTEGER NOT NULL DEFAULT 0", "display_name TEXT NOT NULL DEFAULT ''")
 		}
 		if table == "outgoing" {
 			cols = append(cols, "excerpt TEXT NOT NULL DEFAULT ''")
@@ -153,7 +155,7 @@ func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) err
 		// Old group traffic can never be retried into a new audience. Keep
 		// private deliveries paused behind their original solo-member check.
 		for _, q := range []string{
-			"UPDATE inbox SET status='done',body=NULL WHERE account=? AND dest=? AND room>0 AND status!='done'",
+			"UPDATE inbox SET status='done',body=NULL,display_name='' WHERE account=? AND dest=? AND room>0 AND status!='done'",
 			"DELETE FROM outgoing WHERE account=? AND dest=? AND room!=0",
 			"DELETE FROM reactions WHERE account=? AND dest=? AND room!=0",
 		} {
@@ -184,7 +186,7 @@ func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) err
 	var notice string
 	switch mode {
 	case "on":
-		notice = "CrabGPT is on for everyone here. I send messages and supported attachments to OpenAI to answer. Files are shared within this group and saved on the bridge host. Everyone can manage this group’s reminders, preferences, model and jobs. Start a message with @ to skip me. The owner can type /crab off."
+		notice = "CrabGPT is on for everyone here. I send messages and supported attachments to OpenAI to answer. Files are shared within this group and saved on the bridge host. I use WhatsApp display names to tell speakers apart. Everyone can manage this group’s reminders, preferences, model and jobs. Start a message with @ to skip me. The owner can type /crab off."
 		if os.Getenv("CRAB_TRANSCRIPTS") == "1" {
 			notice += " Messages, voice transcripts and replies are saved locally. Members can search this group’s history with /recall. Only the owner can clear it with /reset."
 		}
@@ -253,7 +255,78 @@ func groupAction(cmd string) bool {
 	return false
 }
 
-// Only a per-room alias goes to the model, never the WhatsApp sender ID.
+// Labels stay stable when members change names or share a display name.
+type speakerInfo struct {
+	Label       string
+	DisplayName string `json:"DisplayName,omitempty"`
+}
+
+func (j job) speakerInfo() *speakerInfo {
+	label := j.speaker()
+	if label == "" {
+		return nil
+	}
+	return &speakerInfo{Label: label, DisplayName: j.displayName}
+}
+
+func (j job) attributed(text string) string {
+	s := j.speakerInfo()
+	if s == nil {
+		return text
+	}
+	if s.DisplayName != "" {
+		return fmt.Sprintf("%s (%q) · %s", s.Label, s.DisplayName, text)
+	}
+	return s.Label + " · " + text
+}
+
+// PushName is the profile name chosen by the sender. Never use local address-book fields.
+func (b *bridge) profileName(ctx context.Context, j job, notify string) string {
+	if j.room <= 0 || j.sender.IsEmpty() {
+		return ""
+	}
+	if name := strings.TrimSpace(notify); name != "" && name != "-" {
+		return safeDisplayName(name)
+	}
+	device := b.client.Store
+	if own(j.sender, device.GetJID(), device.GetLID()) {
+		return safeDisplayName(device.PushName)
+	}
+	if device.Contacts == nil {
+		return ""
+	}
+	info, err := device.Contacts.GetContact(ctx, j.sender)
+	if err != nil || !info.Found {
+		return ""
+	}
+	return safeDisplayName(info.PushName)
+}
+
+func safeDisplayName(name string) string {
+	name = strings.TrimSpace(name)
+	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > 48 ||
+		strings.HasPrefix(strings.ToLower(name), "member-") {
+		return ""
+	}
+	letters, numbers := 0, 0
+	for _, r := range name {
+		switch {
+		case unicode.IsLetter(r):
+			letters++
+		case unicode.IsNumber(r):
+			numbers++
+		case unicode.IsMark(r), unicode.IsSymbol(r), strings.ContainsRune(" .·'’-_", r):
+		default:
+			return ""
+		}
+	}
+	// Reject number-only names and phone-like strings, including formatted numbers.
+	if letters == 0 || numbers > 4 {
+		return ""
+	}
+	return name
+}
+
 func (j job) speaker() string {
 	if j.room <= 0 {
 		return ""
