@@ -96,6 +96,10 @@ func TestSessionControls(t *testing.T) {
 		t.Fatal("session access before selection")
 	}
 	run("/sessions", "1. project", true)
+	original := j.to
+	j.to = types.NewJID("333", types.GroupServer)
+	run("/use 1", "/sessions", true)
+	j.to = original
 	run("/use 1", "Connected", true)
 	run("What is 21 + 21?", "Working", true)
 	f.thread.Status = sessionStatus{Type: "active", ActiveFlags: []string{"waitingOnApproval"}}

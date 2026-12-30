@@ -6,35 +6,48 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"go.mau.fi/whatsmeow/types"
 )
 
 // A deliberate upgrade may request one handoff of the already selected thread.
 // Ordinary starts, crashes, and login continue to default to ordinary chat.
-func takeHandoff(path string) string {
+type handoff struct {
+	id             string
+	account, group types.JID
+}
+
+func takeHandoff(path string) handoff {
 	f, err := os.Open(path)
 	if err != nil {
-		return ""
+		return handoff{}
 	}
 	defer f.Close()
 	if os.Remove(path) != nil {
-		return ""
+		return handoff{}
 	}
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 64 || time.Since(info.ModTime()) > time.Minute {
-		return ""
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 512 || time.Since(info.ModTime()) > time.Minute {
+		return handoff{}
 	}
 	data := make([]byte, info.Size())
 	if _, err = f.Read(data); err != nil {
-		return ""
+		return handoff{}
 	}
-	id := strings.TrimSpace(string(data))
-	if !threadID.MatchString(id) {
-		return ""
+	fields := strings.Fields(string(data))
+	if len(fields) != 3 || !threadID.MatchString(fields[0]) {
+		return handoff{}
 	}
-	return id
+	account, a := types.ParseJID(fields[1])
+	group, g := types.ParseJID(fields[2])
+	if a != nil || g != nil || account.IsEmpty() || group.Server != types.GroupServer || group.User == "" {
+		return handoff{}
+	}
+	return handoff{fields[0], account, group}
 }
 
-func (b *bridge) restoreAfterUpdate(ctx context.Context, s *sessions, id string) {
+func (b *bridge) restoreAfterUpdate(ctx context.Context, s *sessions, saved handoff) {
+	id := saved.id
 	if id == "" {
 		return
 	}
@@ -47,13 +60,10 @@ func (b *bridge) restoreAfterUpdate(ctx context.Context, s *sessions, id string)
 			return
 		case <-time.After(300 * time.Millisecond):
 		}
-		b.mu.Lock()
-		group := b.group
-		b.mu.Unlock()
-		if group.IsEmpty() || !b.client.IsLoggedIn() {
+		if !b.client.IsLoggedIn() {
 			continue
 		}
-		j := job{account: b.client.Store.GetJID().ToNonAD(), to: group}
+		j := job{account: saved.account, to: saved.group}
 		if !b.allowed(ctx, j) {
 			return
 		}

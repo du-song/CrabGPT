@@ -104,7 +104,7 @@ func roomCommand(e *events.Message, phone, lid types.JID, now time.Time) string 
 	if raw == "" {
 		raw = e.Message.GetExtendedTextMessage().GetText()
 	}
-	for _, mode := range []string{"on", "off", "private"} {
+	for _, mode := range []string{"on", "off"} {
 		if strings.EqualFold(strings.TrimSpace(raw), "/crab "+mode) && j.literal("/crab "+mode) {
 			return mode
 		}
@@ -112,7 +112,7 @@ func roomCommand(e *events.Message, phone, lid types.JID, now time.Time) string 
 	return ""
 }
 
-func (m *mailbox) changeRoom(j job, mode string, stamp int64) error {
+func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	tx, err := m.db.Begin()
@@ -125,7 +125,7 @@ func (m *mailbox) changeRoom(j job, mode string, stamp int64) error {
 	if err != nil {
 		return err
 	}
-	if stamp < old.since || (mode != "on" && old.epoch == 0) {
+	if stamp < old.since || (mode == "off" && old.epoch == 0) || (expectedEpoch != 0 && old.epoch != expectedEpoch) {
 		return nil
 	}
 	res, err := tx.Exec("INSERT OR IGNORE INTO inbox(account,dest,mid,status,ts) VALUES(?,?,?,'done',?)", a, d, j.id, now)
@@ -141,7 +141,7 @@ func (m *mailbox) changeRoom(j job, mode string, stamp int64) error {
 	}
 	state := roomState{mode: mode, epoch: seq, since: stamp}
 	var cancelIDs []int64
-	if old.mode == mode {
+	if old.epoch > 0 && old.mode == mode {
 		state = old
 		if _, err = tx.Exec("UPDATE rooms SET since=? WHERE account=? AND dest=?", stamp, a, d); err != nil {
 			return err
@@ -161,7 +161,7 @@ func (m *mailbox) changeRoom(j job, mode string, stamp int64) error {
 				return err
 			}
 		}
-		rows, e := tx.Query("UPDATE work SET stage='cancelled',finished=? WHERE account=? AND dest=? AND topic < -1 AND finished=0 RETURNING id", now, a, d)
+		rows, e := tx.Query("UPDATE work SET stage='cancelled',prompt='',finished=? WHERE account=? AND dest=? AND topic < -1 AND finished=0 RETURNING id", now, a, d)
 		if e != nil {
 			return e
 		}
@@ -184,7 +184,7 @@ func (m *mailbox) changeRoom(j job, mode string, stamp int64) error {
 	var notice string
 	switch mode {
 	case "on":
-		notice = "CrabGPT is on for everyone here. I send messages and supported attachments to OpenAI to answer. Files are shared within this group and saved on the bridge host. Start a message with @ to skip me. The owner can type /crab off."
+		notice = "CrabGPT is on for everyone here. I send messages and supported attachments to OpenAI to answer. Files are shared within this group and saved on the bridge host. Everyone can manage this group’s reminders, preferences, model and jobs. Start a message with @ to skip me. The owner can type /crab off."
 		if os.Getenv("CRAB_TRANSCRIPTS") == "1" {
 			notice += " Messages, voice transcripts and replies are saved locally. Members can search this group’s history with /recall. Only the owner can clear it with /reset."
 		}
@@ -192,7 +192,7 @@ func (m *mailbox) changeRoom(j job, mode string, stamp int64) error {
 		notice = "CrabGPT is off for this group."
 	case "private":
 		room = 0
-		notice = "Private chat restored. I’ll respond only while you’re the sole member."
+		notice = "CrabGPT is on. You’re the only member, so solo tools are available. If someone joins, I’ll start a separate shared conversation."
 	default:
 		return errors.New("unknown room mode")
 	}
@@ -204,6 +204,9 @@ func (m *mailbox) changeRoom(j job, mode string, stamp int64) error {
 		return err
 	}
 	for _, id := range cancelIDs {
+		if cancel := m.running[id]; cancel != nil {
+			cancel()
+		}
 		if cancel := m.automatic[id]; cancel != nil {
 			cancel()
 		}
@@ -219,8 +222,7 @@ func (b *bridge) resetGroup(j job, d *desk) string {
 	return d.memory("/reset", "")
 }
 
-// Group conversations share only this activation's history and workspace.
-// They never touch the private session controller or a scheduler.
+// Shared conversations never use the owner’s coding session.
 func (b *bridge) runGroup(ctx context.Context, j job, d *desk) (result, error) {
 	if !b.mail.current(j) {
 		return result{}, context.Canceled
@@ -231,17 +233,21 @@ func (b *bridge) runGroup(ctx context.Context, j job, d *desk) (result, error) {
 	if j.reviewControl() || healthRequest(j) || j.literal("apply bridge update") || j.literal("check bridge update") {
 		return say(groupHelp), nil
 	}
-	return b.process(ctx, j, d, &sessions{})
+	api := &appServer{}
+	defer api.close()
+	return b.process(ctx, j, d, &sessions{api: api})
 }
 
-const groupHelp = "CrabGPT can chat, search the public web, work with this group’s files and create images or documents. JavaScript needs an enabled workspace and a typed request. Private sessions, host controls, memory settings and schedules aren’t available here. Start a message with @ to skip me."
+const groupHelp = "CrabGPT can chat, search the public web, work with this group’s files and create images or documents. JavaScript needs an enabled workspace and a typed request. Everyone can manage this group’s reminders, preferences, model and jobs. Coding sessions and host controls require sole membership. Start a message with @ to skip me."
 
 func groupAction(cmd string) bool {
 	if formats[cmd] != "" {
 		return true
 	}
 	switch cmd {
-	case "", "/research", "/search", "/browse", "/image", "/edit", "/read", "/files", "/download", "/clarify":
+	case "", "/research", "/search", "/browse", "/image", "/edit", "/read", "/files", "/download", "/clarify",
+		"/remember", "/memory", "/forget", "/models", "/model",
+		"/schedule", "/tasks", "/pause_task", "/resume_task", "/cancel_task":
 		return true
 	}
 	return false

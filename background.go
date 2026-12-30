@@ -33,7 +33,7 @@ func (m *mailbox) jobCommand(j job, model string) (string, bool) {
 		}
 		return m.cancelJob(j, n), true
 	}
-	if j.topic < 0 {
+	if j.topic < 0 && j.room == 0 {
 		return "", false
 	}
 	match := backgroundStart.FindStringSubmatch(j.prompt)
@@ -46,6 +46,9 @@ func (m *mailbox) jobCommand(j job, model string) (string, bool) {
 	return "", false
 }
 func (m *mailbox) submit(j job, model, prompt string) string {
+	if j.room > 0 {
+		j.topic = -j.room - 1
+	}
 	if j.to.Server != types.GroupServer || strings.TrimSpace(prompt) == "" || len(prompt) > 16000 {
 		return "Give me a standalone background request under 16 KB."
 	}
@@ -62,7 +65,7 @@ func (m *mailbox) jobList(j job, id int64) string {
 	return m.jobsFor(j, id, false)
 }
 func (m *mailbox) jobsFor(j job, id int64, activeOnly bool) string {
-	rows, err := m.db.Query("SELECT id,stage,ts,finished FROM work WHERE account=? AND dest=? AND topic>=-1 AND (?=0 OR id=?) AND (?=0 OR finished=0) ORDER BY finished=0 DESC,id DESC LIMIT 20", j.account.String(), j.to.String(), id, id, activeOnly)
+	rows, err := m.db.Query("SELECT id,stage,ts,finished FROM work WHERE account=? AND dest=? AND ((?=0 AND topic>=-1) OR topic=?) AND (?=0 OR id=?) AND (?=0 OR finished=0) ORDER BY finished=0 DESC,id DESC LIMIT 20", j.account.String(), j.to.String(), j.room, -j.room-1, id, id, activeOnly)
 	if err != nil {
 		return "Couldn’t check jobs."
 	}
@@ -99,7 +102,7 @@ func (m *mailbox) cancelJob(j job, id int64) string {
 	}
 	defer tx.Rollback()
 	var auto bool
-	err = tx.QueryRow("SELECT mid,prompt='' FROM work WHERE id=? AND account=? AND dest=? AND topic>=-1 AND finished=0", id, j.account.String(), j.to.String()).Scan(&j.id, &auto)
+	err = tx.QueryRow("SELECT mid,prompt='' FROM work WHERE id=? AND account=? AND dest=? AND ((?=0 AND topic>=-1) OR topic=?) AND finished=0", id, j.account.String(), j.to.String(), j.room, -j.room-1).Scan(&j.id, &auto)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "That job is already finished or unavailable in this chat."
 	}
@@ -118,6 +121,12 @@ func (m *mailbox) cancelJob(j job, id int64) string {
 	if cancel := m.automatic[id]; cancel != nil {
 		cancel()
 	}
+	if j.room > 0 {
+		var sender string
+		if m.db.QueryRow("SELECT sender FROM inbox WHERE account=? AND dest=? AND room=? AND mid=?", j.account.String(), j.to.String(), j.room, j.id).Scan(&sender) == nil {
+			j.sender, _ = types.ParseJID(sender)
+		}
+	}
 	m.reaction(j, "🛑")
 	return fmt.Sprintf("Cancelled job #%d.", id)
 }
@@ -132,8 +141,15 @@ func (m *mailbox) startWork(ctx context.Context, owner job, run func(context.Con
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for len(m.running) < 3 && !m.draining.Load() && ctx.Err() == nil {
-		w := workItem{j: job{account: owner.account, to: owner.to}}
-		err := m.db.QueryRow("SELECT id,topic,model,mid,prompt FROM work WHERE account=? AND dest=? AND stage='queued' AND retry<=? ORDER BY id LIMIT 1", owner.account.String(), owner.to.String(), time.Now().Unix()).Scan(&w.id, &w.j.topic, &w.model, &w.j.id, &w.prompt)
+		w := workItem{j: job{account: owner.account, to: owner.to, room: owner.room}}
+		var sender string
+		err := m.db.QueryRow(`SELECT w.id,w.topic,w.model,w.mid,w.prompt,COALESCE(i.sender,'')
+        FROM work w LEFT JOIN inbox i ON i.account=w.account AND i.dest=w.dest AND i.mid=w.mid
+        WHERE w.account=? AND w.dest=? AND ((?=0 AND w.topic>=-1) OR w.topic=?)
+        AND w.stage='queued' AND w.retry<=? ORDER BY w.id LIMIT 1`, owner.account.String(), owner.to.String(), owner.room, -owner.room-1, time.Now().Unix()).Scan(&w.id, &w.j.topic, &w.model, &w.j.id, &w.prompt, &sender)
+		if err == nil && owner.room > 0 {
+			w.j.sender, err = types.ParseJID(sender)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return
 		}
@@ -196,11 +212,12 @@ func (b *bridge) workLoop(ctx context.Context) {
 			return
 		case <-tick.C:
 		}
-		owner := b.owner()
-		if owner.to.IsEmpty() || !b.client.IsConnected() || !b.client.IsLoggedIn() {
+		if !b.client.IsConnected() || !b.client.IsLoggedIn() {
 			continue
 		}
-		b.mail.startWork(ctx, owner, b.runWork)
+		for _, owner := range b.activeGroups(true) {
+			b.mail.startWork(ctx, owner, b.runWork)
+		}
 	}
 }
 
@@ -274,7 +291,7 @@ func (b *bridge) runWork(ctx context.Context, w workItem) result {
 			prompt = "/image " + prompt
 		}
 		var resp response
-		resp, err = query(ctx, nil, prompt, nil, requestOptions{model: w.model, document: d.document, generate: in.Action == "image"})
+		resp, err = query(ctx, nil, prompt, nil, requestOptions{member: w.j.speaker(), model: w.model, document: d.document, generate: in.Action == "image"})
 		r = result{text: resp.text, picture: resp.picture}
 	default:
 		if kind := formats["/"+in.Action]; kind != "" {

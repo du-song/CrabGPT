@@ -63,6 +63,7 @@ type sessions struct {
 	api appAPI
 	// A numbered list is frozen until the next /sessions, even if recency changes.
 	list       []thread
+	listFor    job
 	current    thread
 	recipient  job
 	watching   string
@@ -123,7 +124,9 @@ func (s *sessions) recent(ctx context.Context, n int) ([]sessionTurn, error) {
 	err := s.api.call(ctx, "thread/turns/list", params{"threadId": s.current.ID, "limit": n, "sortDirection": "desc", "itemsView": "summary", "deferImages": true}, &r)
 	return r.Data, err
 }
-func (s *sessions) search(ctx context.Context, query string) (string, error) {
+func (s *sessions) search(ctx context.Context, j job, query string) (string, error) {
+	s.listFor = job{account: j.account, to: j.to}
+	s.list = nil
 	p := params{"currentAccountOnly": true, "limit": 12, "sortKey": "updated_at", "useStateDbOnly": true, "sourceKinds": []string{"vscode", "cli", "appServer"}}
 	if query != "" {
 		p["searchTerm"] = query
@@ -132,7 +135,6 @@ func (s *sessions) search(ctx context.Context, query string) (string, error) {
 	if err := s.api.call(ctx, "thread/list", p, &result); err != nil {
 		return "", err
 	}
-	s.list = nil
 	lines := []string{"Recent Codex sessions"}
 	for _, t := range result.Data {
 		if !threadID.MatchString(t.ID) || t.Ephemeral {
@@ -217,7 +219,7 @@ func (s *sessions) selectThread(t thread, j job, fresh bool) string {
 	s.watching = ""
 	s.waiting = ""
 	if s.reviewPath != "" {
-		_ = os.WriteFile(s.reviewPath, []byte(t.ID+"\n"), 0600)
+		_ = os.WriteFile(s.reviewPath, []byte(t.ID+"\n"+j.account.String()+"\n"+j.to.String()+"\n"), 0600)
 	}
 	msg := "Connected to " + t.label() + "."
 	if fresh {
@@ -497,10 +499,10 @@ func (s *sessions) handle(ctx context.Context, j job, photo []byte) (string, boo
 		s.detach()
 		return "Back to ordinary chat. Any running task continues on the bridge host.", true
 	case "/sessions":
-		reply, err = s.search(ctx, arg)
+		reply, err = s.search(ctx, j, arg)
 	case "/use":
 		n, e := strconv.Atoi(arg)
-		if e != nil || n < 1 || n > len(s.list) {
+		if e != nil || n < 1 || n > len(s.list) || s.listFor.to != j.to || s.listFor.account != j.account {
 			return "Send /sessions, then /use followed by a number from the list.", true
 		}
 		var t thread

@@ -86,16 +86,22 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","phase":"
 func TestHandoffOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "handoff")
 	id := "11111111-1111-1111-1111-111111111111"
+	j := localChat()
+	s := sessions{reviewPath: path}
+	s.selectThread(thread{ID: id}, j, false)
+	if takeHandoff(path) != (handoff{id, j.account, j.to}) || takeHandoff(path).id != "" {
+		t.Fatal("handoff must be single use and scoped to the original chat")
+	}
 	if err := os.WriteFile(path, []byte(id+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if takeHandoff(path) != id || takeHandoff(path) != "" {
-		t.Fatal("handoff must be single use")
+	if takeHandoff(path).id != "" {
+		t.Fatal("missing destination")
 	}
 	if err := os.WriteFile(path, []byte("invalid"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if takeHandoff(path) != "" {
+	if takeHandoff(path).id != "" {
 		t.Fatal("invalid session")
 	}
 }

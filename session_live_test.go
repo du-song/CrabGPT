@@ -20,7 +20,7 @@ func TestSessionLive(t *testing.T) {
 	defer client.close()
 	s := sessions{api: client}
 	j := job{to: types.NewJID("999", types.GroupServer), account: types.NewJID("123", types.DefaultUserServer)}
-	if _, err := s.search(ctx, ""); err != nil || len(s.list) == 0 {
+	if _, err := s.search(ctx, j, ""); err != nil || len(s.list) == 0 {
 		t.Fatalf("list %v", err)
 	}
 	t.Logf("listed %d sessions", len(s.list))
@@ -76,7 +76,7 @@ func TestSessionLive(t *testing.T) {
 	s.detach()
 	client.close()
 	time.Sleep(time.Second)
-	if _, err = s.search(ctx, ""); err != nil {
+	if _, err = s.search(ctx, j, ""); err != nil {
 		t.Fatal(err)
 	}
 	for i, item := range s.list {

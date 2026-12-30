@@ -111,7 +111,7 @@ func testTranscription(t *testing.T, long bool) {
 	}
 	start := time.Now()
 	text := transcribe(ctx, ogg)
-	t.Logf("Local decode and transcription with %d Whisper threads took %s", threads, time.Since(start).Round(time.Millisecond))
+	t.Logf("Local decode and transcription with %d CPU threads took %s", threads, time.Since(start).Round(time.Millisecond))
 	if !strings.Contains(text, "fellow Americans") {
 		t.Fatal("transcription failed")
 	}

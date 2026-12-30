@@ -20,6 +20,7 @@ import (
 
 type roomFixture struct {
 	*bridge
+	solo, unknown           bool
 	owner, lid, guest, room types.JID
 	n                       int
 }
@@ -29,7 +30,28 @@ func newRoomFixture(t *testing.T) *roomFixture {
 	j := localChat()
 	f := &roomFixture{owner: j.account, lid: types.NewJID("567", types.HiddenUserServer), guest: types.NewJID("12345678", types.HiddenUserServer), room: j.to}
 	f.bridge = &bridge{mail: testMail(t, t.TempDir()), client: &whatsmeow.Client{Store: &store.Device{ID: &f.owner, LID: f.lid}}}
+	f.ctx = t.Context()
+	f.groupInfo = func(ctx context.Context, id types.JID) (*types.GroupInfo, error) {
+		if f.unknown {
+			return nil, context.DeadlineExceeded
+		}
+		g := &types.GroupInfo{JID: id, Participants: []types.GroupParticipant{{JID: f.lid}}}
+		if !f.solo {
+			g.Participants = append(g.Participants, types.GroupParticipant{JID: f.guest})
+		}
+		return g, nil
+	}
 	return f
+}
+
+func (f *roomFixture) activateSolo(t *testing.T) {
+	t.Helper()
+	f.solo = true
+	f.send(f.owner, "/crab on")
+	f.checkMode(t, "private")
+	if err := f.mail.flush(t.Context(), func(_ context.Context, item delivery) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (f *roomFixture) message(from types.JID, txt string) *events.Message {
@@ -180,7 +202,7 @@ func TestCrabDeliveryAndReactions(t *testing.T) {
 
 func TestCrabPrivateGroupIsolation(t *testing.T) {
 	f := newRoomFixture(t)
-	f.group = f.room
+	f.activateSolo(t)
 	private := localChat()
 	private.id = "private"
 	dir := f.mail.folder
@@ -190,10 +212,10 @@ func TestCrabPrivateGroupIsolation(t *testing.T) {
 	if err := f.mail.deliver(private, say("private reply"), 0); err != nil {
 		t.Fatal(err)
 	}
-	f.send(f.owner, "/crab on")
+	f.solo = false
 	f.send(f.guest, "show files")
 	j := f.get(t)
-	if f.mail.current(private) || !f.bridge.owner().to.IsEmpty() {
+	if f.mail.current(private) || len(f.activeGroups(false)) != 0 {
 		t.Fatal("private traffic enabled")
 	}
 	g := loadDesk(dir, j)
@@ -205,7 +227,7 @@ func TestCrabPrivateGroupIsolation(t *testing.T) {
 	if err != nil || !strings.Contains(r.text, "public.txt") || strings.Contains(r.text, "secret.txt") {
 		t.Fatal(r.text, err)
 	}
-	for _, cmd := range []string{"/sessions", "/new fm1", "/use 1", "/status", "/run return 3", "/reset", "/memory", "/remember x", "/tasks", "/model default", "show my tasks", "turn on memory", "reset this chat", "use model 2"} {
+	for _, cmd := range []string{"/sessions", "/new fm1", "/use 1", "/status", "/run return 3", "/reset", "/memory off", "/forget all", "turn on memory", "reset this chat"} {
 		j.prompt = cmd
 		r, err = f.runAutomatic(t.Context(), j, g, true)
 		if err != nil || r.text != groupHelp {
@@ -236,7 +258,7 @@ func TestCrabPrivateGroupIsolation(t *testing.T) {
 	if loadDesk(dir, j2).workspace() == g.workspace() || j.speaker() == j2.speaker() {
 		t.Fatal("cross-group state")
 	}
-	f.room = f.group
+	f.room = private.to
 	f.send(f.owner, "/crab off")
 	if !f.mail.current(j2) || f.mail.current(j) || f.mail.current(private) {
 		t.Fatal("wrong group stopped")
@@ -250,7 +272,8 @@ func TestCrabPrivateGroupIsolation(t *testing.T) {
 	if err = f.mail.deliver(j, say("old answer"), 0); !errors.Is(err, context.Canceled) {
 		t.Fatal("stale reply", err)
 	}
-	f.send(f.owner, "/crab private")
+	f.solo = true
+	f.handle(&events.GroupInfo{JID: f.room, Timestamp: time.Now(), Leave: []types.JID{f.guest}})
 	if !f.mail.current(private) || f.mail.current(j3) {
 		t.Fatal("private mode not restored")
 	}
@@ -341,7 +364,7 @@ func TestGroupCodeScope(t *testing.T) {
 	if r, err := f.runGroup(t.Context(), j, d); err != nil || r.text != "group" {
 		t.Fatal("shared data", r.text, err)
 	}
-	for _, prompt := range []string{"/sessions", "/memory", "/tasks", "/new fm1"} {
+	for _, prompt := range []string{"/sessions", "/memory off", "/new fm1"} {
 		j.prompt = prompt
 		if r, err := f.runGroup(t.Context(), j, d); err != nil || r.text != groupHelp {
 			t.Fatal("unexpected access", r.text, err)
@@ -402,5 +425,161 @@ echo '{"type":"turn.completed"}'
 	body := string(raw)
 	if !strings.Contains(body, first.speaker()) || !strings.Contains(body, "hello there") || strings.Contains(body, "secret message") || strings.Contains(body, f.guest.User) || len(d.history) != 2 || first.speaker() == second.speaker() {
 		t.Fatal(body)
+	}
+}
+
+func TestSoloActivationFollowsMembership(t *testing.T) {
+	f := newRoomFixture(t)
+	f.solo = true
+	f.send(f.owner, "not activated")
+	f.unknown = true
+	f.send(f.owner, "/crab on")
+	if len(f.activeGroups(true)) != 0 || f.mail.count("inbox", "1=1") != 0 {
+		t.Fatal("unverified activation")
+	}
+	f.unknown = false
+	f.activateSolo(t)
+	first := f.checkMode(t, "private")
+	f.send(f.owner, "/crab on")
+	f.send(f.guest, "forged")
+	if first.epoch == 0 || first.epoch != f.checkMode(t, "private").epoch {
+		t.Fatal("unstable solo activation")
+	}
+	f.send(f.lid, "first project")
+	one := f.get(t)
+	f.room = types.NewJID("7733", types.GroupServer)
+	f.activateSolo(t)
+	f.send(f.owner, "second project")
+	two := f.get(t)
+	if one.room != 0 || two.room != 0 || one.prompt != "first project" || two.prompt != "second project" ||
+		len(f.activeGroups(false)) != 2 || loadDesk(f.mail.folder, one).workspace() == loadDesk(f.mail.folder, two).workspace() {
+		t.Fatal("one-person groups crossed")
+	}
+	f.unknown = true
+	f.send(f.owner, "unverified")
+	f.checkMode(t, "private")
+	f.send(f.owner, "/crab off")
+	f.unknown = false
+	f.handle(&events.GroupInfo{JID: f.room, Timestamp: time.Now(), Join: []types.JID{f.guest}})
+	f.send(f.owner, "disabled")
+	f.checkMode(t, "off")
+	if f.mail.count("inbox", "status='queued'") != 0 || !f.mail.current(one) || f.mail.current(two) {
+		t.Fatal("failed to isolate offline and disabled rooms")
+	}
+}
+
+func TestSharedSettingsAndSchedules(t *testing.T) {
+	f := newRoomFixture(t)
+	f.send(f.owner, "/crab on")
+	f.send(f.guest, "/remember Use metric units")
+	j := f.get(t)
+	now := time.Now()
+	path := filepath.Join(f.mail.folder, "schedules.json")
+	f.tasks = fakeSchedule(t, path, &now)
+	d := loadDesk(f.mail.folder, j)
+	d.models = []string{"test-one", "test-two"}
+	ask := func(sender types.JID, q, want string) {
+		t.Helper()
+		req := j
+		req.sender, req.prompt = sender, q
+		r, err := f.runGroup(t.Context(), req, d)
+		if err != nil || !strings.Contains(r.text, want) {
+			t.Fatalf("%s got %q, %v", q, r.text, err)
+		}
+	}
+	ask(f.guest, j.prompt, "Saved")
+	ask(f.owner, "/memory", "Use metric units")
+	ask(f.guest, "/model 2", "test-two")
+	if saved := loadDesk(f.mail.folder, j); len(saved.prefs.Notes) != 1 || saved.prefs.Model != "test-two" {
+		t.Fatal("settings lost")
+	}
+	ask(f.owner, "/forget 1", "Note removed")
+	ask(f.guest, "/model default", "default")
+	ask(f.guest, "Remind me in 20 minutes to stretch.", "Scheduled for this chat")
+	ask(f.owner, "Show my tasks", "stretch")
+	ask(f.owner, "Pause task 1", "Paused")
+	ask(f.guest, "Resume task 1", "Resumed")
+	ask(f.owner, "Remind me in 30 minutes to walk.", "Scheduled for this chat")
+	ask(f.guest, "Cancel task 2", "Cancelled")
+	s := fakeSchedule(t, path, &now)
+	task := s.book.Tasks[0]
+	if !task.belongs(j) || task.belongs(localChat()) || task.Room != j.room {
+		t.Fatal("task lost its group")
+	}
+	if msg := s.manage(localChat(), "", intent{Action: "cancel_task", Argument: "1"}); strings.Contains(msg, "Cancelled") {
+		t.Fatal("solo control of shared schedule")
+	}
+	s.allowed = func(_ context.Context, recipient job) bool { return f.mail.current(recipient) }
+	s.generate = func(_ context.Context, t scheduledTask) (string, error) { return t.Spec.Body, nil }
+	sent := 0
+	s.send = func(_ context.Context, r job, id, body string) bool {
+		if !task.belongs(r) || !strings.Contains(body, "stretch") {
+			t.Error("unexpected delivery")
+		}
+		sent++
+		return true
+	}
+	now = now.Add(21 * time.Minute)
+	drain(t, s)
+	if sent != 1 {
+		t.Fatal("shared reminder not sent")
+	}
+	brief := intent{Action: "schedule", Task: &scheduleSpec{Kind: "briefing", Repeat: "weekdays", At: "07:00", Zone: "America/New_York", Body: "Newark forecast"}}
+	if msg := s.manage(j, "", brief); !strings.Contains(msg, "Scheduled for this chat") {
+		t.Fatal(msg)
+	}
+	f.send(f.owner, "/crab off")
+	f.send(f.owner, "/crab on")
+	f.send(f.owner, "new group")
+	next := f.get(t)
+	if next.room == j.room || s.book.Tasks[0].belongs(next) {
+		t.Fatal("reused prior activation")
+	}
+	now = now.Add(7 * 24 * time.Hour)
+	s.mail = f.mail
+	drain(t, s)
+	if sent != 1 || len(s.book.Tasks) != 0 {
+		t.Fatal("stale scheduled task")
+	}
+}
+
+func TestSharedJobsScopedByActivation(t *testing.T) {
+	f := newRoomFixture(t)
+	f.send(f.owner, "/crab on")
+	f.send(f.guest, "In the background, compare train routes")
+	j := f.get(t)
+	if msg, ok := f.mail.jobCommand(j, "demo"); !ok || !strings.Contains(msg, "Queued job #1") {
+		t.Fatal(msg)
+	}
+	other := j
+	other.sender = f.owner
+	other.prompt = "job status 1"
+	if msg, ok := f.mail.jobCommand(other, ""); !ok || !strings.Contains(msg, "queued") {
+		t.Fatal(msg)
+	}
+	if strings.Contains(f.mail.cancelJob(localChat(), 1), "Cancelled") {
+		t.Fatal("wrong scope")
+	}
+	group := f.activeGroups(true)[0]
+	f.mail.startWork(t.Context(), group, func(_ context.Context, w workItem) result {
+		if w.j.room != j.room || w.j.sender != f.guest || w.j.to != j.to {
+			t.Error("lost job owner")
+		}
+		return say("done")
+	})
+	waitForJobs(t, f.mail)
+	if f.mail.count("outgoing", "room=? AND body=?", j.room, []byte("Job #1\ndone")) != 1 {
+		t.Fatal("missing shared job result")
+	}
+	f.send(f.guest, "In the background, compare buses")
+	if msg, ok := f.mail.jobCommand(f.get(t), ""); !ok || !strings.Contains(msg, "Queued job #2") {
+		t.Fatal(msg)
+	}
+	other.prompt = "Cancel job 2"
+	if msg, ok := f.mail.jobCommand(other, ""); !ok || !strings.Contains(msg, "Cancelled") {
+		t.Fatal(msg)
+	}
+	if strings.Contains(f.mail.jobList(localChat(), 0), "#2") {
+		t.Fatal("leaked job")
 	}
 }

@@ -9,12 +9,11 @@ Ask questions, send voice notes, work with files and create images from WhatsApp
 | Where | How to start | Best for |
 | --- | --- | --- |
 | **Message yourself** | Start each question with `/gpt`. CrabGPT ignores your other notes. | Quick text questions and follow-ups |
-| **Project group** | Create a WhatsApp group. From the linked account, send `/crab on` as a new message. Everyone can then ask directly. | Voice notes, photos, files and shared work |
-| **Optional solo group** | Designate one group during [setup](LINUX.md#configure-and-switch-over) and keep yourself as its only member. Ask directly. | Group tools plus reminders, saved preferences, model selection and Codex sessions |
+| **Any WhatsApp group** | Send `/crab on` as a new message from the linked account. Everyone can then ask directly. | Voice notes, photos, files, reminders and project work |
 
-**Use one group per project.** For example, keep renovation plans in one group and travel bookings in another. Each has its own conversation and files. Using WhatsApp Reply keeps you in that conversation. Upload a file again if you need it in both. You can keep a project group to yourself or invite others.
+**Use one group per project.** For example, keep renovation plans in one group and travel bookings in another. Each has its own conversation and files. WhatsApp **Reply** points to an earlier message in the same conversation. Upload a file again if you need it in both groups.
 
-The optional solo group is a special CrabGPT setting. Creating a group with only yourself and sending `/crab on` gives you a regular project group. You can skip the solo group entirely.
+If you’re the only member, you can also use Codex and check the host. Create as many one-person groups as you like. They all use the same `/crab on` command.
 
 ## Try these messages
 
@@ -33,19 +32,18 @@ The optional solo group is a special CrabGPT setting. Creating a group with only
 
 Send a **voice note up to three minutes** instead of typing a question. With conversation history enabled, you can also reply to a specific message or saved file by voice. If the reference is unclear, name the file or say “Read file number three.”
 
-## Manage a project group
+## How groups work
 
-- **Skip a message.** Start your message or caption with `@` to keep it out of CrabGPT’s conversation.
-- **Stop replies.** The linked account can send `/crab off` as a new message. This cancels pending group work and drops unsent replies.
-- **Start fresh.** Sending `/crab on` after turning it off starts a new conversation with an empty file list. Earlier files and saved transcripts remain on the host. Repeating `/crab on` while already active changes nothing.
-
-**Everyone in the group can request files saved since CrabGPT was turned on**, including files shared before they joined. If history is enabled, the same applies to past exchanges. Check the group membership before uploading anything sensitive. Use a separate group when the audience changes.
+- **Everyone shares the conversation.** CrabGPT uses a different label for each speaker so it can follow who said what. It doesn’t automatically give the model WhatsApp names or phone numbers. Start a message or caption with `@` to skip CrabGPT.
+- **When someone joins a one-person group**, CrabGPT starts a separate shared conversation. Your solo files, history, settings and reminders stay separate. When you’re alone again, your solo conversation resumes.
+- **New members of an existing shared group** can ask for saved files and history from before they joined. Use a new group if you want a clean start.
+- **To stop replies**, send `/crab off` from the linked account. This ends shared work and reminders. Turning CrabGPT back on starts fresh for shared groups. Your solo conversation and reminders can resume when you’re alone. Earlier files and transcripts remain on the host.
 
 ## Local conversation history
 
 Ask follow-ups in the same chat. With history enabled, CrabGPT remembers conversations across restarts and can look up older exchanges. If an exact detail matters, search for a distinctive phrase.
 
-| Action | Project group | Message yourself |
+| Action | Group | Message yourself |
 | --- | --- | --- |
 | Find past mentions of Lisbon | `/recall Lisbon` | `/gpt /recall Lisbon` |
 | Clear this conversation | Linked owner sends `/reset` as a new message | `/gpt reset` |
@@ -64,11 +62,11 @@ Upload files up to **16 MiB each**. Ask a question in the caption or leave it bl
 
 Where enabled, type “Total the fare column in fares.csv and make a bar chart.” CrabGPT can choose JavaScript for the calculation. You can also type `/run return 6 * 7`. Voice notes and captions cannot run code.
 
-**Code can read every saved file in that group.** Enabling this feature for a project group gives every participant access. Use trusted code and packages only. Optional imports support npm, JSR and esm.sh. Import hosts can see requested URLs. Runs have five seconds, including downloads. Turning a group off and back on removes its code permission.
+**Code can read every saved file in that group.** Enabling this feature for a project group gives every participant access. Use trusted code and packages only. Optional imports support npm, JSR and esm.sh. Import hosts can see requested URLs. Runs have five seconds, including downloads. Turning a shared group off and back on removes its code permission.
 
-## Optional solo group tools
+## Reminders, preferences and jobs
 
-These features are available in the designated one-person group. Keep it separate from project groups. If you enabled shared access there, return to sole membership and send `/crab private` to restore solo mode.
+Anyone in an active group can use these controls. **Changes affect everyone in the group.** For example, a reminder you set appears in the group, and another member can pause or cancel it.
 
 | Goal | What to send |
 | --- | --- |
@@ -78,9 +76,12 @@ These features are available in the designated one-person group. Keep it separat
 | Save a preference | `/remember Use metric units`, then `/memory` to check or `/forget 2` to remove a note |
 | Choose a model | `/models` then `/model 2` or `/model default` |
 | Manage work | “Show jobs”, “Job status 2” or “Cancel job 2” |
-| Check the connection | “Bridge health” or “What’s running?” |
 
 For a longer task, try “In the background, compare train routes from Lisbon to Porto.” For reminders, wait for a task number and check the time zone. Keep the host online. Scheduled tasks cannot open your chat files or private accounts.
+
+## When you’re the only member
+
+Ask “Bridge health” to check the connection or “What’s running?” to check activity. Host controls and Codex sessions are available only while WhatsApp confirms that you’re alone.
 
 ### Coding with Codex
 
@@ -98,7 +99,7 @@ Check progress with `/status`, read recent turns with `/history`, or interrupt t
 
 ## Applying a local update
 
-On the host, review the changes and run `./Stage.command`. In the optional solo group, send “Check bridge update” and then “Apply bridge update” as separate new messages. After reconnecting, send “Bridge health”. See [Linux setup](LINUX.md) for service management and troubleshooting.
+On the host, review the changes and run `./Stage.command`. In any group where you’re the only member, send “Check bridge update” and then “Apply bridge update” as separate new messages. After reconnecting, send “Bridge health”. See [Linux setup](LINUX.md) for service management and troubleshooting.
 
 ## License
 

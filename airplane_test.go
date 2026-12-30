@@ -39,7 +39,7 @@ func TestAirplaneLanguage(t *testing.T) {
 
 func TestAirplaneDelivery(t *testing.T) {
 	f := newRoomFixture(t)
-	f.group = f.room
+	f.activateSolo(t)
 	j := localChat()
 	j.id = "before"
 	if err := f.mail.deliver(j, fileResult(attachment{"old.txt", []byte("older")}), 0); err != nil {
@@ -159,7 +159,7 @@ func TestAirplaneGroupScope(t *testing.T) {
 
 func TestAirplaneSkillRouting(t *testing.T) {
 	f := newRoomFixture(t)
-	f.group = f.room
+	f.activateSolo(t)
 	dir := t.TempDir()
 	cli := filepath.Join(dir, "codex")
 	// Check the planner and answer calls independently, without contacting a live model.

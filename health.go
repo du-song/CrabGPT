@@ -12,14 +12,34 @@ import (
 )
 
 func (b *bridge) owner() job {
-	b.mu.Lock()
-	group := b.group
-	b.mu.Unlock()
-	j := job{account: b.client.Store.GetJID().ToNonAD(), to: group}
-	if !b.mail.current(j) {
-		j.to = types.EmptyJID
+	return job{account: b.client.Store.GetJID().ToNonAD()}
+}
+
+func (b *bridge) activeGroups(includeShared bool) []job {
+	owner := b.owner()
+	rows, err := b.mail.db.Query("SELECT dest,CASE WHEN mode='on' THEN epoch ELSE 0 END FROM rooms WHERE account=? AND (mode='private' OR (? AND mode='on')) AND epoch>0", owner.account.String(), includeShared)
+	if err != nil {
+		b.mail.problem(err)
+		return nil
 	}
-	return j
+	defer rows.Close()
+	var groups []job
+	for rows.Next() {
+		var dest string
+		var room int64
+		if err = rows.Scan(&dest, &room); err != nil {
+			b.mail.problem(err)
+			return nil
+		}
+		if id, err := types.ParseJID(dest); err == nil && id.Server == types.GroupServer && id.User != "" {
+			groups = append(groups, job{account: owner.account, to: id, room: room})
+		}
+	}
+	if err = rows.Err(); err != nil {
+		b.mail.problem(err)
+		return nil
+	}
+	return groups
 }
 func loginHealth(ctx context.Context) string {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -83,8 +103,7 @@ func (b *bridge) monitor(ctx context.Context) {
 			cleanup = now
 			m.cleanup(now)
 		}
-		owner := b.owner()
-		if !b.client.IsConnected() || !b.client.IsLoggedIn() || owner.to.IsEmpty() {
+		if !b.client.IsConnected() || !b.client.IsLoggedIn() {
 			if down.IsZero() {
 				down = now
 			}
@@ -92,6 +111,13 @@ func (b *bridge) monitor(ctx context.Context) {
 		}
 		_, err := m.db.Exec("INSERT OR REPLACE INTO service VALUES('heartbeat',?)", now.Unix())
 		m.problem(err)
+		// Never guess which project should receive host-wide alerts.
+		groups := b.activeGroups(false)
+		if len(groups) != 1 {
+			down = time.Time{}
+			continue
+		}
+		owner := groups[0]
 		if !down.IsZero() {
 			if now.Sub(down) > 2*time.Minute {
 				owner.topic = -1

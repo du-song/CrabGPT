@@ -301,6 +301,15 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 	case "/clarify":
 		return say(arg), nil
 	case "/remember", "/memory", "/forget", "/reset":
+		if j.room > 0 {
+			// History retention and clearing are separate from shared preferences.
+			if cmd == "/memory" && arg != "" || cmd == "/forget" && strings.EqualFold(arg, "all") {
+				return say(groupHelp), nil
+			}
+			if cmd == "/memory" {
+				return say(strings.TrimSuffix(d.memory(cmd, ""), " · /forget all · /memory on or off")), nil
+			}
+		}
 		if d.recording() && in.Action != "" {
 			if _, ok := directIntent(j.prompt); !ok && (cmd == "/reset" || cmd == "/forget" || cmd == "/memory" && arg != "") {
 				return say("Use /reset to clear history or /memory off to clear it and stop recording."), nil

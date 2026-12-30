@@ -35,12 +35,13 @@ type scheduler struct {
 	active   map[int]*taskRun
 	now      func() time.Time
 	allowed  func(context.Context, job) bool
+	mail     *mailbox
 	generate func(context.Context, scheduledTask) (string, error)
 	send     func(context.Context, job, string, string) bool
 }
 
 func newScheduler(path string, b *bridge) (*scheduler, error) {
-	s := &scheduler{path: path, active: make(map[int]*taskRun), now: time.Now, allowed: b.allowed, generate: func(ctx context.Context, t scheduledTask) (string, error) {
+	s := &scheduler{path: path, mail: b.mail, active: make(map[int]*taskRun), now: time.Now, allowed: b.allowed, generate: func(ctx context.Context, t scheduledTask) (string, error) {
 		if j, ok := t.recipient(); ok && (t.Spec.Kind == "prompt" || t.Spec.Kind == "briefing") {
 			ctx = b.mail.withReplySkill(ctx, j)
 		}
@@ -70,10 +71,10 @@ func (b *bridge) sendNotice(ctx context.Context, j job, id, text string) bool {
 func (t scheduledTask) recipient() (job, bool) {
 	account, e := types.ParseJID(t.Account)
 	group, g := types.ParseJID(t.Group)
-	return job{account: account, to: group}, e == nil && g == nil && !account.IsEmpty() && group.Server == types.GroupServer && group.User != ""
+	return job{account: account, to: group, room: t.Room}, t.Room >= 0 && e == nil && g == nil && !account.IsEmpty() && group.Server == types.GroupServer && group.User != ""
 }
 func (t scheduledTask) belongs(j job) bool {
-	return t.Account == j.account.String() && t.Group == j.to.String()
+	return t.Account == j.account.String() && t.Group == j.to.String() && t.Room == j.room
 }
 
 // Caller holds mu. Replace the file first so a positive chat reply always
@@ -121,7 +122,7 @@ func (s *scheduler) manage(j job, model string, in intent) string {
 		return "Scheduling is unavailable. Check the bridge log on the bridge host."
 	}
 	if j.to.Server != types.GroupServer || j.account.IsEmpty() || j.document != nil || j.photo != nil || j.audio != nil || j.video != nil {
-		return "Use a separate message in your private group."
+		return "Use a separate message in the group."
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -147,6 +148,7 @@ func (s *scheduler) manage(j job, model string, in intent) string {
 		t.ID = s.book.LastID + 1
 		t.Account = j.account.String()
 		t.Group = j.to.String()
+		t.Room = j.room
 		t.Model = model
 		if err := s.save(t, false); err != nil {
 			return saveError
@@ -339,6 +341,13 @@ func (s *scheduler) execute(ctx context.Context, t scheduledTask, r *taskRun) {
 	if !t.End.IsZero() && s.now().After(t.End.Add(time.Minute)) && t.Pending == "" {
 		s.record(t, r, true)
 		return
+	}
+	if j.room > 0 && s.mail != nil {
+		// A retired shared activation is never reused, even in the same group.
+		if state, err := readRoom(s.mail.db, j.account, j.to); err == nil && !state.accepts(j) {
+			s.record(t, r, true)
+			return
+		}
 	}
 	if !s.allowed(ctx, j) {
 		retry()

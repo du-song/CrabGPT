@@ -123,7 +123,7 @@ func (m *mailbox) next(owner job) (job, string, error) {
 	err := m.db.QueryRow(`SELECT i.seq,i.account,i.dest,i.mid,i.body,i.status,i.ts,i.room,i.sender FROM inbox i
 	LEFT JOIN rooms g ON g.account=i.account AND g.dest=i.dest
 	WHERE i.status IN ('queued','interrupted') AND i.retry<=unixepoch() AND i.account=? AND (
-	(i.room=0 AND i.dest IN (?,?) AND COALESCE(g.mode,'private')='private')
+	(i.room=0 AND (g.mode='private' OR (g.mode IS NULL AND i.dest IN (?,?))))
 	OR (i.room>0 AND g.mode='on' AND g.epoch=i.room)) ORDER BY i.seq LIMIT 1`, owner.account.String(), owner.account.String(), owner.to.String()).Scan(&j.seq, &account, &dest, &j.id, &raw, &status, &received, &j.room, &sender)
 	if err == nil && j.room > 0 {
 		j.sender, err = types.ParseJID(sender)

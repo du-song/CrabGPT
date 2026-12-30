@@ -24,6 +24,7 @@ type scheduledTask struct {
 	Baseline              string
 	ID                    int
 	Account, Group, Model string
+	Room                  int64
 	Spec                  scheduleSpec
 	Next, End, Retry      time.Time
 	Paused, Matched       bool

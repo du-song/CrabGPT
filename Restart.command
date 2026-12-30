@@ -19,7 +19,7 @@ else
 fi
 for attempt in {1..60}; do
   if curl -fsS --max-time 1 http://127.0.0.1:17439/health >/dev/null 2>&1; then
-    echo "Bridge started. Send /help in your private WhatsApp group to check the new commands."
+    echo "Bridge started. Send /help in a one-person WhatsApp group with CrabGPT on to check the new commands."
     exit 0
   fi
   sleep 0.25

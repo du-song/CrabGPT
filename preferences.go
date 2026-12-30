@@ -198,7 +198,7 @@ func (d *desk) memory(cmd, arg string) string {
 		} else {
 			n, err := strconv.Atoi(arg)
 			if err != nil || n < 1 || n > len(d.prefs.Notes) {
-				return "Use /memory to see note numbers, then /forget 2 or /forget all."
+				return "Use /memory to see note numbers, then /forget 2."
 			}
 			d.prefs.Notes = slices.Delete(slices.Clone(d.prefs.Notes), n-1, n)
 			result = "Note removed. Use /reset to clear earlier conversation too."

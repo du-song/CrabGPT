@@ -324,7 +324,7 @@ echo '{"type":"turn.completed"}'
 		t.Fatal("sources missing")
 	}
 	f := newRoomFixture(t)
-	f.group = f.room
+	f.activateSolo(t)
 	f.send(f.owner, "airplane mode for 4 hours")
 	ctx := f.mail.withReplySkill(t.Context(), localChat())
 	inline := researchReport(ctx, func(context.Context, job) bool { return true }, localChat(), "", "Compare claims")

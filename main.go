@@ -56,16 +56,15 @@ type job struct {
 	prompt                            string
 }
 type bridge struct {
-	stop    context.CancelFunc
-	mail    *mailbox
-	tasks   *scheduler
-	ctx     context.Context
-	setupMu sync.Mutex
-	group   types.JID
-	mu      sync.Mutex
-	state   state
-	token   string
-	client  *whatsmeow.Client
+	stop      context.CancelFunc
+	mail      *mailbox
+	tasks     *scheduler
+	ctx       context.Context
+	groupInfo func(context.Context, types.JID) (*types.GroupInfo, error)
+	mu        sync.Mutex
+	state     state
+	token     string
+	client    *whatsmeow.Client
 }
 
 func (b *bridge) set(status, qr string) {
@@ -77,11 +76,7 @@ func (b *bridge) handle(raw any) {
 	switch m := raw.(type) {
 	case *events.Connected:
 		b.set("connected", "")
-		go b.setupGroup()
 	case *events.LoggedOut:
-		b.mu.Lock()
-		b.group = types.EmptyJID
-		b.mu.Unlock()
 		b.set("unlinked", "")
 	case *events.TemporaryBan:
 		b.set("restricted", "")
@@ -93,31 +88,31 @@ func (b *bridge) handle(raw any) {
 			b.state = state{Status: "reconnecting"}
 		}
 		b.mu.Unlock()
+	case *events.GroupInfo:
+		phone := b.client.Store.GetJID().ToNonAD()
+		if !phone.IsEmpty() && m.JID.Server == types.GroupServer && (len(m.Join) > 0 || len(m.Leave) > 0) {
+			b.activeGroup(job{account: phone, to: m.JID, id: rand.Text()}, m.Timestamp.Unix(), "")
+		}
 	case *events.Message:
 		phone := b.client.Store.GetJID().ToNonAD()
-		b.mu.Lock()
-		group := b.group
-		b.mu.Unlock()
 		now, lid := time.Now(), b.client.Store.GetLID()
+		var group types.JID
 		var room int64
 		if m.Info.IsGroup && m.Info.Chat.Server == types.GroupServer && !phone.IsEmpty() {
-			dest := m.Info.Chat
-			if mode := roomCommand(m, phone, lid, now); mode != "" {
-				if mode != "private" || dest == group {
-					b.mail.problem(b.mail.changeRoom(job{account: phone, to: dest, id: m.Info.ID}, mode, m.Info.Timestamp.Unix()))
+			group = m.Info.Chat
+			cmd := roomCommand(m, phone, lid, now)
+			if cmd == "" {
+				// Reject ignored, stale and malformed traffic before any lookup.
+				if _, ok := routeScoped(m, phone, lid, group, now, 1); !ok {
+					return
 				}
-				return
 			}
-			state, err := readRoom(b.mail.db, phone, dest)
-			if err != nil {
-				b.mail.problem(err)
-				return
-			}
-			if state.mode == "off" || m.Info.Timestamp.Unix() < state.since {
+			state, ok := b.activeGroup(job{account: phone, to: group, id: m.Info.ID}, m.Info.Timestamp.Unix(), cmd)
+			if !ok {
 				return
 			}
 			if state.mode == "on" {
-				group, room = dest, state.epoch
+				room = state.epoch
 			}
 		}
 		j, ok := routeScoped(m, phone, lid, group, now, room)
@@ -217,7 +212,15 @@ func (b *bridge) worker(ctx context.Context) {
 		}
 		d.expire()
 		if j.room > 0 {
-			j.topic = -j.room - 1 // Reserved group job scope in the mailbox.
+			j.topic = -j.room - 1
+			if msg, handled := m.jobCommand(j, d.prefs.Model); handled {
+				r := say(msg)
+				if strings.HasPrefix(msg, "Queued job #") {
+					r.reaction = "-"
+				}
+				m.problem(m.deliver(j, r, 0))
+				continue
+			}
 			if d.recording() && j.literal("/reset") {
 				answer := b.resetGroup(j, d)
 				m.problem(m.deliver(j, say(answer), 0))
@@ -232,8 +235,9 @@ func (b *bridge) worker(ctx context.Context) {
 			ui.full = nil
 		}
 		previous := ui.current.ID
+		coding := previous != "" && j.to == ui.recipient.to && j.account == ui.recipient.account
 		var reply result
-		if ui.current.ID != "" && j.to.Server == types.GroupServer {
+		if coding {
 			j.topic = -1
 		}
 		restart := false
@@ -251,8 +255,8 @@ func (b *bridge) worker(ctx context.Context) {
 				if strings.HasPrefix(reply.text, "Queued job #") {
 					reply.reaction = "-"
 				}
-			} else if healthRequest(j) || automaticRequest(j, ui.current.ID != "") {
-				if err = pool.enqueue(ctx, j, d, ui.current.ID != ""); err == nil {
+			} else if healthRequest(j) || automaticRequest(j, coding) {
+				if err = pool.enqueue(ctx, j, d, coding); err == nil {
 					continue
 				}
 				m.problem(err)
@@ -408,7 +412,7 @@ func runBridge() bool {
 	client := whatsmeow.NewClient(device, nil)
 	client.ManualHistorySyncDownload = true
 	client.DisableManualHistorySyncReceipt = true
-	b := &bridge{ctx: ctx, client: client, token: rand.Text()}
+	b := &bridge{ctx: ctx, client: client, groupInfo: client.GetGroupInfo, token: rand.Text()}
 	b.stop = cancel
 	b.mail, err = openMailbox(".state")
 	if err != nil {
