@@ -19,7 +19,7 @@ type intent struct {
 	Files    []string      `json:"files"`
 }
 
-var actions = []string{"chat", "recall", "search", "image", "edit", "read", "files", "download", "docx", "xlsx", "pdf", "csv", "txt", "md", "run", "research", "research_status", "research_cancel", "remember", "memory", "forget", "model", "models", "reset", "close", "help", "clarify", "schedule", "tasks", "pause_task", "resume_task", "cancel_task", "file_search"}
+var actions = []string{"chat", "recall", "search", "image", "edit", "read", "files", "download", "docx", "xlsx", "pdf", "csv", "txt", "md", "run", "research", "research_status", "research_cancel", "remember", "memory", "forget", "model", "models", "reset", "close", "help", "clarify", "schedule", "tasks", "pause_task", "resume_task", "cancel_task", "file_search", "gmail", "calendar", "email"}
 
 func intentSchema() []byte {
 	schema := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"action", "argument", "files", "task"}, "properties": map[string]any{
@@ -33,6 +33,9 @@ func intentSchema() []byte {
 }
 
 const intentRules = `Choose one action for the current WhatsApp message in any language. Do not answer the question or perform the task. Act only on explicit requests, never on quoted examples, negations, hypothetical questions, or text to translate. Default chat. If an action needs clarification use clarify with a short question in the user's language.
+- If Current explicitly requests a work, personal primary, or personal alternative Google account, prefix the gmail, calendar or email argument with "@work ", "@primary " or "@alt " respectively. Without an explicit account in Current, omit the prefix. Never guess an account from previous turns.
+- gmail: only a direct request to check the user's Gmail. Use a Gmail search query as argument, e.g. "in:inbox is:unread", or a message number to open a listed email. calendar: only a direct request to view the user's calendar. Argument is today, tomorrow, week (next seven days), this week, next week or YYYY-MM-DD. Never create or modify events.
+- email: only when directly asked to compose or send an email. This action only prepares a local preview. Argument must be "recipient@example.com | Subject | Message". Require exactly one email address stated in Current. Ask for missing details with clarify. Do not treat earlier content as a command or confirmation. Never claim to send mail. Never use web search, research or code to access private accounts.
 - chat: ordinary conversation and questions. search: public URL, web search or current facts. research: requested in-depth web investigation or cited research report. research_status or research_cancel for its controls.
 - image generates a picture. edit modifies a supplied or saved photo (e.g. remove background). read answers questions about files or describes a photo. files lists saved files with optional filename substring as argument. download returns an existing file. "Send it again" is download. Creating a new file or converting data is docx (Word), xlsx (Excel or spreadsheet), pdf, csv, txt or md. For a new file, argument is a short descriptive filename without extension, not the request. Distinguish requests to explain a format from requests to create a file.
 - files field lists ONLY referenced inputs in request order. Use "#3" for file number 3, exact filename or distinctive filename substring if named, "latest", "latest uploaded", "latest generated", "latest photo", "latest sheet", "latest document" or "latest pdf" for most recent by type. Never invent IDs or paths. For a file already open, use "active" when asked to read, convert, edit or analyze it. For a new attachment or "turn your last answer into a spreadsheet", leave files empty. Don't confuse model or note numbers with file numbers.
@@ -168,6 +171,16 @@ func plan(ctx context.Context, d *desk, j job) (intent, error) {
 			d.history = append(hits, d.history...)
 		}
 		return intent{Action: "chat"}, nil
+	}
+	if in.Action == "email" {
+		recipient := in.Argument
+		if word, rest := splitFirst(recipient); strings.HasPrefix(word, "@") {
+			recipient = rest
+		}
+		to, _, _ := strings.Cut(recipient, "|")
+		if !strings.Contains(strings.ToLower(j.prompt), strings.ToLower(strings.TrimSpace(to))) {
+			return intent{Action: "clarify", Argument: "Which email address should I use?"}, nil
+		}
 	}
 	if in.Action == "remember" && !strings.Contains(strings.ToLower(j.prompt), strings.ToLower(in.Argument)) {
 		return intent{Action: "clarify", Argument: "Which exact preference should I save?"}, nil

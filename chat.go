@@ -117,7 +117,7 @@ func routeScoped(m *events.Message, phone, lid, group types.JID, now time.Time, 
 		return j, true
 	}
 	ext := m.Message.GetExtendedTextMessage()
-	if ext.GetContextInfo().GetIsForwarded() {
+	if ext.GetContextInfo().GetIsForwarded() || ext.GetContextInfo().GetForwardingScore() > 0 {
 		return j, false
 	}
 	s := m.Message.GetConversation()

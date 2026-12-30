@@ -112,3 +112,23 @@ cat .state/setup-url
 6. For unattended operation run `loginctl enable-linger "$USER"` on Linux if allowed by its administrator. Verify after a reboot. Inspect logs with `journalctl --user -u crabgpt.service -n 50`. Use `systemctl --user restart crabgpt.service` after changing settings.
 
 For rollback, stop and disable the Linux service with `systemctl --user disable --now crabgpt.service` before starting the Mac again. Relink the Mac if you already removed it.
+
+## Google accounts
+
+Connect Gmail and Google Calendar for each account in the Codex account used by the service. A Gmail connection alone does not grant Calendar access. Use the signed-in Codex app server on the same machine as CrabGPT.
+
+After linking WhatsApp and activating a group, create `.state/google.json` with mode `600`. Set `Owner` to the linked account identifier stored in the local mailbox. You can check it privately on the host with `sqlite3 -readonly .state/mailbox.db 'SELECT DISTINCT account FROM rooms;'`. Keep this file private and outside Git. Use your own email addresses and omit unused accounts.
+
+```json
+{
+  "Owner": "15550100123@s.whatsapp.net",
+  "Default": "primary",
+  "Accounts": {
+    "primary": "person@example.org",
+    "alt": "other@example.org",
+    "work": "person@example.com"
+  }
+}
+```
+
+Restart the service and send `/google` in an activated group where you’re the sole member. Try `/gmail` and `/cal tomorrow`. CrabGPT checks available connections when you ask. If you add a missing connection for a configured address, retry the command. Removing the configuration file and restarting disables Google access.

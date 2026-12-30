@@ -59,6 +59,7 @@ type job struct {
 type bridge struct {
 	stop      context.CancelFunc
 	mail      *mailbox
+	google    *googleAccess
 	tasks     *scheduler
 	ctx       context.Context
 	groupInfo func(context.Context, types.JID) (*types.GroupInfo, error)
@@ -166,6 +167,9 @@ func (b *bridge) worker(ctx context.Context) {
 			b.notifySession(ctx, ui)
 			continue
 		case <-ticker.C:
+			if b.google != nil {
+				b.google.expire(time.Now())
+			}
 			for key, d := range chats {
 				d.expire()
 				if time.Since(d.last) > time.Hour {
@@ -421,6 +425,7 @@ func runBridge() bool {
 		log.Fatal("Could not open bridge message queue")
 	}
 	defer b.mail.db.Close()
+	b.google = loadGoogle(".state/google.json", b.allowed)
 	b.tasks, err = newScheduler(".state/schedules.json", b)
 	if err != nil {
 		log.Print("Unable to load saved schedules. Scheduling disabled.")

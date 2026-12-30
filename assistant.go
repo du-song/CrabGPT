@@ -17,6 +17,7 @@ Slow requests run automatically while you chat.
 “Airplane mode for 4 hours” · “Airplane mode off”
 “What’s running?” · “Show jobs” · “Cancel job 2”
 “Bridge health” · “Check bridge update”
+Solo groups · /gmail · /cal tomorrow · /email recipient | Subject | Message
 “Search my files for Lisbon” · “Chart fares.csv”
 “Make an Excel travel budget”
 “Show my files” or “Send me file #2”
@@ -191,6 +192,12 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 	if j.prompt == "" {
 		return say("Send /gpt followed by your question. Use /gpt reset to clear context."), nil
 	}
+	if action, arg := googleCommand(j.prompt); action != "" {
+		if s.current.ID != "" {
+			return say("Send /chat before using Gmail or Calendar."), nil
+		}
+		return b.googleRequest(ctx, j, d, action, arg), nil
+	}
 	cmd, arg := bridgeCommand(j)
 	if d.recording() && s.current.ID == "" && (j.plain() || j.to == j.account) {
 		word, phrase := splitFirst(j.prompt)
@@ -273,6 +280,12 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 			in = intent{Action: "chat"}
 		}
 		cmd, arg = in.command(j)
+		switch in.Action {
+		case "gmail", "calendar", "email":
+			if j.document == nil && j.photo == nil && j.video == nil && j.audio == nil {
+				return b.googleRequest(ctx, j, d, in.Action, strings.TrimSpace(in.Argument)), nil
+			}
+		}
 		if cmd == "/schedule" && len(in.Files) > 0 {
 			return say("Scheduled tasks support reminders, standalone prompts and public web checks. They can’t open saved files."), nil
 		}

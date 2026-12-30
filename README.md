@@ -85,6 +85,23 @@ For a longer task, try “In the background, compare train routes from Lisbon to
 
 Ask “Bridge health” to check the connection or “What’s running?” to check activity. Host controls and Codex sessions are available only while WhatsApp confirms that you’re alone.
 
+### Gmail and Google Calendar
+
+Use a new message in a one-person group. Send `/google` to see your configured accounts and the default. Add an account after the command to switch for that request.
+
+| Goal | What to send |
+| --- | --- |
+| Check the inbox | “Check my Gmail” or `/gmail` |
+| Search work mail | `/gmail @work is:unread newer_than:7d` |
+| Read a result | `/gmail @work 2` opens the second result from that account’s latest list for ten minutes |
+| Check a calendar | “What’s on my calendar tomorrow?” or `/cal @alt week` |
+| Look up a date | `/cal 2027-05-12` |
+| Prepare an email | `/email @work pat@example.org \| Lunch \| Does noon work for you?` |
+
+Check the sender, recipient, subject and message in the preview. **Only typing the exact `/send` command shown in the preview as a new message in that group sends the email.** The code expires in five minutes. Use `/cancelmail` or `/cancelmail @work` to discard a preview. Each account supports one pending preview per group. If delivery is uncertain, check Gmail’s Sent folder before trying again.
+
+Calendar access is read-only. Each account needs its own Google Calendar connection. Mail and calendar results appear in WhatsApp and stay out of CrabGPT’s searchable transcript. Natural-language requests go to the model to decide what you’re asking. Use the commands above to skip that step. See [Google account setup](LINUX.md#google-accounts).
+
 ### Coding with Codex
 
 Send `/sessions` and select a result with `/use 2`, or start work in an existing project folder with `/new project-name`. While connected, your ordinary messages, voice transcripts and photos go to that coding session. **Codex may run commands and edit files** within its permissions.
