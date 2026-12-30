@@ -32,7 +32,7 @@ If you’re the only member, you can also use Codex and check the host. Create a
 | Look something up | “Search for the latest NASA news and include sources.” Or paste a public URL. |
 | Get a research report | “Do deep research on battery recycling in Europe.” |
 
-Send a **voice note up to three minutes** instead of typing a question. With conversation history enabled, you can also reply to a specific message or saved file by voice. If the reference is unclear, name the file or say “Read file number three.”
+Send a **voice note up to three minutes** instead of typing a question. CrabGPT posts the transcript in the same chat before answering, so you can check what it heard. Everyone in a shared group can see it, even when conversation history is off. With conversation history enabled, you can also reply to a specific message or saved file by voice. If the reference is unclear, name the file or say “Read file number three.”
 
 ## How groups work
 

@@ -116,3 +116,100 @@ func testTranscription(t *testing.T, long bool) {
 		t.Fatal("transcription failed")
 	}
 }
+
+func queuedVoice(t *testing.T, solo bool) (*roomFixture, job) {
+	t.Helper()
+	f := newRoomFixture(t)
+	from := f.guest
+	if solo {
+		f.activateSolo(t)
+		from = f.owner
+	} else {
+		f.send(f.owner, "/crab on")
+		if err := f.mail.flush(t.Context(), func(context.Context, delivery) bool { return true }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := f.message(from, "")
+	m.Info.PushName = "Rin"
+	yes := true
+	m.Message = &waE2E.Message{AudioMessage: &waE2E.AudioMessage{PTT: &yes}}
+	f.handle(m)
+	return f, f.get(t)
+}
+
+func TestVoiceEchoBeforeAnswer(t *testing.T) {
+	t.Setenv("CRAB_TRANSCRIPTS", "1")
+	f, j := queuedVoice(t, false)
+	j.prompt = "明天几点出发？"
+	f.mail.reaction(j, "⚙️")
+	for range 2 {
+		if err := f.mail.echoVoice(t.Context(), &j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(j.echoIDs) != 1 || f.mail.count("outgoing", "1=1") != 1 {
+		t.Fatal("missing or repeated echo")
+	}
+	if err := f.mail.flush(t.Context(), func(_ context.Context, item delivery) bool {
+		if item.j.outID != j.echoIDs[0] || item.j.to != j.to || item.j.sender != j.sender || item.j.id != j.id || item.final != "-" || string(item.data) != "Transcript · Rin\n"+j.prompt {
+			t.Fatal("wrong transcript or destination")
+		}
+		f.send(f.owner, replyPrefix+string(item.data))
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkReaction(t, f.mail, j, "⚙️")
+	if f.mail.count("inbox", "status='running'") != 1 || f.mail.count("inbox", "status='queued'") != 0 || f.mail.count("transcript", "1=1") != 0 {
+		t.Fatal("echo finished or restarted the job")
+	}
+	d := f.mail.openDesk(j)
+	d.pending = &changes{}
+	d.capture(j, nil)
+	answer := say("Tomorrow at 8.")
+	answer.entry = d.pending.entry
+	answer.entry.complete(answer)
+	if err := f.mail.deliver(j, answer, 0); err != nil {
+		t.Fatal(err)
+	}
+	if f.mail.count("transcript", "kind='voice' AND answer=?", answer.text) != 1 || f.mail.count("outgoing", "target=? AND final='✅'", j.id) != 1 {
+		t.Fatal("lost answer or duplicate transcript")
+	}
+	follow := job{account: j.account, to: j.to, room: j.room, seq: j.seq + 1, reply: &waE2E.ContextInfo{StanzaID: &j.echoIDs[0]}}
+	if _, err := d.resolveReply(t.Context(), &follow); err != nil || len(d.history) != 1 || !strings.Contains(d.history[0].Question, j.prompt) || !strings.Contains(d.history[0].Question, "earlier user message") {
+		t.Fatal("echo was not linked to the voice note", err)
+	}
+}
+
+func TestVoiceEchoSoloAndCancellation(t *testing.T) {
+	t.Setenv("CRAB_TRANSCRIPTS", "0")
+	f, j := queuedVoice(t, true)
+	if err := f.mail.echoVoice(t.Context(), &j); err != nil || len(j.echoIDs) != 0 {
+		t.Fatal("echoed failed recognition", err)
+	}
+	j.prompt = strings.Repeat("long 語", 1100)
+	if err := f.mail.echoVoice(t.Context(), &j); err != nil {
+		t.Fatal(err)
+	}
+	var heard string
+	if err := f.mail.flush(t.Context(), func(_ context.Context, item delivery) bool {
+		body := string(item.data)
+		if item.j.to != j.to || item.j.room != 0 || !strings.HasPrefix(body, "Transcript\n") || len([]rune(body)) > 3800 {
+			t.Fatal("incorrect solo transcript")
+		}
+		heard += strings.TrimPrefix(body, "Transcript\n")
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if heard != j.prompt || len(j.echoIDs) < 2 {
+		t.Fatal("long transcript was truncated")
+	}
+	f, j = queuedVoice(t, false)
+	j.prompt = "should not be sent"
+	f.send(f.owner, "/crab off")
+	if err := f.mail.echoVoice(t.Context(), &j); err != nil || len(j.echoIDs) != 0 {
+		t.Fatal("echoed a disabled group's message", err)
+	}
+}

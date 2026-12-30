@@ -41,6 +41,7 @@ type archive struct {
 	scope string
 }
 type exchange struct {
+	echoIDs       []string
 	input, output int
 	scope, kind   string
 	turn
@@ -96,7 +97,7 @@ func (d *desk) capture(j job, file *savedFile) {
 		q = "[" + file.label() + "] " + q
 	}
 	q = j.attributed(q)
-	d.pending.entry = &exchange{scope: d.archive.scope, kind: kind, turn: turn{Question: q}}
+	d.pending.entry = &exchange{scope: d.archive.scope, kind: kind, echoIDs: j.echoIDs, turn: turn{Question: q}}
 	if file != nil {
 		d.pending.entry.input = file.id
 	}

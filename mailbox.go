@@ -167,13 +167,64 @@ func (m *mailbox) startInput(j job) bool {
 	n, _ := r.RowsAffected()
 	return n == 1
 }
+func queuePart(tx *sql.Tx, j job, kind, name string, body []byte, final string) (string, error) {
+	id := whatsmeow.GenerateMessageID()
+	_, err := tx.Exec("INSERT INTO outgoing(account,dest,mid,topic,kind,filename,target,final,body,ts,room,sender,excerpt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		j.account.String(), j.to.String(), id, j.topic, kind, name, j.id, final, body, time.Now().Unix(), j.room, j.sender.String(), j.groupExcerpt())
+	return id, err
+}
+
+// A transcript is progress, not the answer. Keep the inbox and work rows
+// active, and index replies to the echo as replies to the original question.
+func (m *mailbox) echoVoice(ctx context.Context, j *job) error {
+	if j.voice == nil || j.prompt == "" || len(j.echoIDs) > 0 {
+		return nil
+	}
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	state, err := readRoom(tx, j.account, j.to)
+	if err != nil {
+		return err
+	}
+	if !state.accepts(*j) || state.epoch == 0 {
+		return nil
+	}
+	var active bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM inbox WHERE seq=? AND status='running' AND room=? AND mid=? AND account=? AND dest=?)", j.seq, j.room, j.id, j.account.String(), j.to.String()).Scan(&active); err != nil || !active {
+		return err
+	}
+	prefix := "Transcript\n"
+	if j.room > 0 && j.displayName != "" {
+		prefix = "Transcript · " + j.displayName + "\n"
+	}
+	var ids []string
+	for text := []rune(j.prompt); len(text) > 0; {
+		n := min(len(text), 3800-len([]rune(prefix)))
+		id, err := queuePart(tx, *j, "text", "", []byte(prefix+string(text[:n])), "-")
+		if err != nil {
+			return err
+		}
+		ids = append(ids, id)
+		text = text[n:]
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	j.echoIDs = ids
+	signalQueue(m.wake)
+	return nil
+}
+
 func (m *mailbox) deliver(j job, r result, workID int64) error {
 	tx, err := m.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	a, d, now := j.account.String(), j.to.String(), time.Now().Unix()
+	now := time.Now().Unix()
 	if j.room > 0 {
 		state, e := readRoom(tx, j.account, j.to)
 		if e != nil {
@@ -191,8 +242,8 @@ func (m *mailbox) deliver(j job, r result, workID int64) error {
 		return e
 	}
 	add := func(kind, name string, body []byte) error {
-		id := whatsmeow.GenerateMessageID()
-		if _, err := tx.Exec("INSERT INTO outgoing(account,dest,mid,topic,kind,filename,target,final,body,ts,room,sender,excerpt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", a, d, id, j.topic, kind, name, j.id, completion(r), body, now, j.room, j.sender.String(), j.groupExcerpt()); err != nil {
+		id, err := queuePart(tx, j, kind, name, body, completion(r))
+		if err != nil {
 			return err
 		}
 		if r.entry != nil {
@@ -223,6 +274,11 @@ func (m *mailbox) deliver(j job, r result, workID int64) error {
 		if e := r.entry; e != nil {
 			if err = index(j.id, false, e.input); err != nil {
 				return err
+			}
+			for _, id := range e.echoIDs {
+				if err = index(id, false, e.input); err != nil {
+					return err
+				}
 			}
 			if _, err = tx.Exec(`INSERT INTO transcript(scope,seq,ts,kind,question,answer,tokens)
 			VALUES(?,?,coalesce((SELECT ts FROM inbox WHERE seq=?),?),?,?,?,?)`,

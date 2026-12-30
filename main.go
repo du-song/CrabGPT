@@ -49,6 +49,7 @@ type job struct {
 	displayName                       string
 	account, to                       types.JID
 	voice                             *waE2E.AudioMessage
+	echoIDs                           []string
 	audio                             *waE2E.AudioMessage
 	video                             *waE2E.VideoMessage
 	photo                             *waE2E.ImageMessage

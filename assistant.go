@@ -163,6 +163,11 @@ func (b *bridge) receive(ctx context.Context, j *job, d *desk) (*savedFile, []by
 	if !b.allowed(ctx, *j) {
 		return nil, nil, "Group unavailable."
 	}
+	if j.voice != nil {
+		if err := b.mail.echoVoice(ctx, j); err != nil && ctx.Err() == nil {
+			b.mail.problem(err)
+		}
+	}
 	if len(f.data) == 0 {
 		return nil, nil, ""
 	}
