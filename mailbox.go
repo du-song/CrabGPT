@@ -432,6 +432,7 @@ func (b *bridge) transmit(ctx context.Context, d delivery) bool {
 }
 func (b *bridge) sender(ctx context.Context) {
 	m := b.mail
+	startupQueued := false
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -443,6 +444,15 @@ func (b *bridge) sender(ctx context.Context) {
 		}
 		if !b.client.IsLoggedIn() || !b.client.IsConnected() {
 			continue
+		}
+		owner := b.owner().account
+		if !startupQueued {
+			err := m.queueServerNotice(owner, "started", "")
+			m.problem(err)
+			startupQueued = err == nil
+		}
+		if err := m.flushServerNotice(ctx, owner, b.sendServerNotice); err != nil && ctx.Err() == nil {
+			m.problem(err)
 		}
 		if err := m.flush(ctx, b.transmit); err != nil && ctx.Err() == nil {
 			m.problem(err)

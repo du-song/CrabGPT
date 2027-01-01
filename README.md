@@ -44,6 +44,12 @@ Send a **voice note up to three minutes** instead of typing a question. CrabGPT 
 - **New members of an existing shared group** can ask for saved files and history from before they joined. Use a new group if you want a clean start.
 - **To stop replies**, send `/crab off` from the linked account. This ends shared work and reminders. Turning CrabGPT back on starts fresh for shared groups. Your solo conversation and reminders can resume when you’re alone. Earlier files and transcripts remain on the host.
 
+## Server notifications
+
+CrabGPT always sends server notifications to **Message yourself**, even if replies are off. You’ll get a notice when the service first connects after starting, when a workspace is created, archived or permanently deleted, and when a health issue appears or clears. A brief WhatsApp reconnect does not count as a restart.
+
+Notifications can make a deleted self chat appear again. They leave automatic replies off and do not open a workspace or enter the assistant’s conversation history.
+
 ## Deleting and reopening a chat
 
 When CrabGPT receives a WhatsApp deletion event for **Message yourself**, it archives the old workspace, cancels queued replies and jobs, and pauses reminders. Open Message yourself again and send `/crab on` to start fresh. Your WhatsApp link, Google connections and other chats stay in place.

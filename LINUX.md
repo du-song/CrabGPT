@@ -45,10 +45,16 @@ cmake --build .cache/whisper/build --target whisper-cli -j2
 install -m 700 .cache/whisper/build/bin/whisper-cli voice/whisper-cli
 sh .cache/whisper/models/download-ggml-model.sh base "$PWD/voice"
 ./bridge.next doctor
-CRAB_VOICE_THREADS=2 VOICE_TEST_SAMPLE=.cache/whisper/samples/jfk.wav go test -v -count=1 -run '^TestVoice(Long)?$' .
+CRAB_VOICE_THREADS=2 VOICE_TEST_SAMPLE=.cache/whisper/samples/jfk.wav go test -v -count=1 -run '^TestVoice$' .
 ```
 
-The tests convert a bundled speech sample to Opus and time local decoding and transcription. The long test loops the sample to three minutes. Neither test sends audio or messages. If the long test takes more than about 60 seconds, try three threads and repeat it to leave time for downloads. For sustained CPU pressure, try the smaller multilingual `tiny` model with `CRAB_WHISPER_MODEL` pointing to its absolute path and check accuracy with real notes.
+The routine benchmark converts the 11-second sample to Opus and times local decoding and transcription. After changing the model, voice processing or time limits, you can also test a three-minute voice note. Both tests run locally without sending messages.
+
+```sh
+VOICE_TEST_LONG=1 VOICE_TEST_SAMPLE=.cache/whisper/samples/jfk.wav go test -v -count=1 -run '^TestVoiceLong$' .
+```
+
+For sustained CPU pressure, try the smaller multilingual `tiny` model with `CRAB_WHISPER_MODEL` pointing to its absolute path and check accuracy with real notes.
 
 ### Optional SenseVoice INT8 backend
 
@@ -68,7 +74,7 @@ chmod 700 "$sv/sensevoice-cli"
 export CRAB_WHISPER="$sv/sensevoice-cli"
 export CRAB_WHISPER_MODEL="$sv/model.int8.onnx"
 export CRAB_VOICE_THREADS=2
-VOICE_TEST_SAMPLE=.cache/whisper/samples/jfk.wav go test -v -count=1 -run '^TestVoice(Long)?$' .
+VOICE_TEST_SAMPLE=.cache/whisper/samples/jfk.wav go test -v -count=1 -run '^TestVoice$' .
 ```
 
 Copy the expanded absolute values of `CRAB_WHISPER` and `CRAB_WHISPER_MODEL` and the thread count into the service environment file. Doctor and the voice tests use the legacy Whisper labels for either backend.

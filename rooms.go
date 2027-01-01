@@ -66,6 +66,9 @@ func migrateRooms(db *sql.DB, folder string) error {
 	if err = indexWorkspaces(tx, folder); err != nil {
 		return err
 	}
+	if _, err = tx.Exec(noticeSchema); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -440,6 +443,7 @@ func (b *bridge) archiveChat(j job, stamp, expectedEpoch int64, reason string) e
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	signalQueue(m.wake)
 	m.cancelWork(ids)
 	m.cache.drop(deskPath(m.folder, j))
 	if old.mode == "on" {

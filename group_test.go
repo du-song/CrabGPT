@@ -82,8 +82,13 @@ func TestPrivateGroup(t *testing.T) {
 	m.Info.Chat = phone
 	check(false)
 }
-func TestVoice(t *testing.T)     { testTranscription(t, false) }
-func TestVoiceLong(t *testing.T) { testTranscription(t, true) }
+func TestVoice(t *testing.T) { testTranscription(t, false) }
+func TestVoiceLong(t *testing.T) {
+	if os.Getenv("VOICE_TEST_LONG") != "1" {
+		t.Skip("Set VOICE_TEST_LONG=1 to benchmark a three-minute voice note")
+	}
+	testTranscription(t, true)
+}
 
 func testTranscription(t *testing.T, long bool) {
 	sample := os.Getenv("VOICE_TEST_SAMPLE")

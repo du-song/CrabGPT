@@ -89,11 +89,7 @@ func (b *bridge) monitor(ctx context.Context) {
 	defer beat.Stop()
 	var down, check, cleanup time.Time
 	var previous string
-	var last int64
-	_ = m.db.QueryRow("SELECT value FROM service WHERE key='heartbeat'").Scan(&last)
-	if last > 0 && time.Since(time.Unix(last, 0)) > 2*time.Minute {
-		down = time.Unix(last, 0)
-	}
+	var online bool
 	for {
 		select {
 		case <-ctx.Done():
@@ -106,24 +102,16 @@ func (b *bridge) monitor(ctx context.Context) {
 			m.cleanup(now)
 		}
 		if !b.client.IsConnected() || !b.client.IsLoggedIn() {
-			if down.IsZero() {
+			if online && down.IsZero() {
 				down = now
 			}
 			continue
 		}
-		_, err := m.db.Exec("INSERT OR REPLACE INTO service VALUES('heartbeat',?)", now.Unix())
-		m.problem(err)
-		// Never guess which project should receive host-wide alerts.
-		chats := b.activeChats(false)
-		if len(chats) != 1 {
-			down = time.Time{}
-			continue
-		}
-		owner := chats[0]
+		online = true
+		owner := b.owner().account
 		if !down.IsZero() {
 			if now.Sub(down) > 2*time.Minute {
-				owner.topic = -1
-				m.problem(m.deliver(owner, say("Bridge back online after "+now.Sub(down).Round(time.Minute).String()+". I’m checking pending deliveries."), 0))
+				m.problem(m.queueServerNotice(owner, "health", "WhatsApp 已恢复连接，离线时长 "+now.Sub(down).Round(time.Minute).String()+"。"))
 			}
 			down = time.Time{}
 		}
@@ -146,13 +134,15 @@ func (b *bridge) monitor(ctx context.Context) {
 		}
 		issue := strings.Join(issues, ", ")
 		if issue != previous {
-			owner.topic = -1
 			notice := "Bridge checks recovered."
 			if issue != "" {
 				notice = "⚠️ Bridge health · " + issue + ". Say “bridge health” for details."
 			}
-			m.problem(m.deliver(owner, say(notice), 0))
-			previous = issue
+			if err := m.queueServerNotice(owner, "health", notice); err != nil {
+				m.problem(err)
+			} else {
+				previous = issue
+			}
 		}
 	}
 }
