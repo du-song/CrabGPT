@@ -21,11 +21,11 @@ import (
 // A positive room is the inbox sequence of one /crab on. Zero is always
 // private. Negative values are reserved for owner mode announcements.
 type roomState struct {
-	mode         string
-	epoch, since int64
+	mode                              string
+	epoch, since, generation, deleted int64
 }
 
-func migrateRooms(db *sql.DB) error {
+func migrateRooms(db *sql.DB, folder string) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -34,8 +34,17 @@ func migrateRooms(db *sql.DB) error {
 	if _, err = tx.Exec("CREATE TABLE IF NOT EXISTS rooms(account TEXT NOT NULL,dest TEXT NOT NULL,mode TEXT NOT NULL,epoch INTEGER NOT NULL,since INTEGER NOT NULL,PRIMARY KEY(account,dest))"); err != nil {
 		return err
 	}
-	for _, table := range []string{"inbox", "outgoing", "reactions"} {
+	for _, table := range []string{"inbox", "outgoing", "reactions", "work", "rooms"} {
 		cols := []string{"room INTEGER NOT NULL DEFAULT 0", "sender TEXT NOT NULL DEFAULT ''"}
+		if table == "work" || table == "rooms" {
+			cols = nil
+		}
+		if table == "work" || table == "rooms" || table == "inbox" {
+			cols = append(cols, "generation INTEGER NOT NULL DEFAULT 0")
+		}
+		if table == "rooms" {
+			cols = append(cols, "deleted INTEGER NOT NULL DEFAULT 0")
+		}
 		if table == "inbox" {
 			cols = append(cols, "retry INTEGER NOT NULL DEFAULT 0", "display_name TEXT NOT NULL DEFAULT ''")
 		}
@@ -54,6 +63,9 @@ func migrateRooms(db *sql.DB) error {
 			}
 		}
 	}
+	if err = indexWorkspaces(tx, folder); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -61,13 +73,16 @@ type roomReader interface{ QueryRow(string, ...any) *sql.Row }
 
 func readRoom(db roomReader, account, to types.JID) (roomState, error) {
 	var s roomState
-	err := db.QueryRow("SELECT mode,epoch,since FROM rooms WHERE account=? AND dest=?", account.String(), to.String()).Scan(&s.mode, &s.epoch, &s.since)
+	err := db.QueryRow("SELECT mode,epoch,since,generation,deleted FROM rooms WHERE account=? AND dest=?", account.String(), to.String()).Scan(&s.mode, &s.epoch, &s.since, &s.generation, &s.deleted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return roomState{mode: "private"}, nil
 	}
 	return s, err
 }
 func (s roomState) accepts(j job) bool {
+	if j.generation != s.generation {
+		return false
+	}
 	if j.selfChat() {
 		return s.epoch > 0 && ((s.mode == "private" && j.room == 0) || (s.mode == "off" && j.room == -s.epoch))
 	}
@@ -130,6 +145,7 @@ func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) err
 	if err != nil {
 		return err
 	}
+	j.generation = old.generation
 	self := j.selfChat()
 	if self && mode == "on" {
 		mode = "private"
@@ -137,7 +153,7 @@ func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) err
 	if stamp < old.since || (!self && mode == "off" && old.epoch == 0) || (expectedEpoch != 0 && old.epoch != expectedEpoch) {
 		return nil
 	}
-	res, err := tx.Exec("INSERT OR IGNORE INTO inbox(account,dest,mid,status,ts) VALUES(?,?,?,'done',?)", a, d, j.id, now)
+	res, err := tx.Exec("INSERT OR IGNORE INTO inbox(account,dest,mid,status,ts,generation) VALUES(?,?,?,'done',?,?)", a, d, j.id, now, j.generation)
 	if err != nil {
 		return err
 	}
@@ -148,7 +164,7 @@ func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) err
 	if err != nil {
 		return err
 	}
-	state := roomState{mode: mode, epoch: seq, since: stamp}
+	state := roomState{mode: mode, epoch: seq, since: stamp, generation: old.generation, deleted: old.deleted}
 	var cancelIDs []int64
 	if old.epoch > 0 && old.mode == mode {
 		state = old
@@ -156,7 +172,7 @@ func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) err
 			return err
 		}
 	} else {
-		if _, err = tx.Exec("INSERT OR REPLACE INTO rooms(account,dest,mode,epoch,since) VALUES(?,?,?,?,?)", a, d, mode, seq, stamp); err != nil {
+		if _, err = tx.Exec("INSERT OR REPLACE INTO rooms(account,dest,mode,epoch,since,generation,deleted) VALUES(?,?,?,?,?,?,?)", a, d, mode, seq, stamp, old.generation, old.deleted); err != nil {
 			return err
 		}
 		// During a membership change, preserve private deliveries for solo mode.
@@ -164,6 +180,9 @@ func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) err
 		if err != nil {
 			return err
 		}
+	}
+	if err = markWorkspace(tx, j, state, stamp); err != nil {
+		return err
 	}
 	room := -state.epoch
 	var notice string
@@ -379,18 +398,21 @@ func (m *mailbox) cancelWork(cancelIDs []int64) {
 	}
 }
 
-func (b *bridge) retireGroup(to types.JID, at time.Time, expectedEpoch int64) {
+func (b *bridge) retireChat(to types.JID, at time.Time, expectedEpoch int64, reason string) {
 	account := b.client.Store.GetJID().ToNonAD()
-	if account.IsEmpty() || to.Server != types.GroupServer || to.User == "" {
+	if own(to, account, b.client.Store.GetLID()) {
+		to = account
+	}
+	if account.IsEmpty() || !(job{account: account, to: to}).chatTarget() {
 		return
 	}
 	if at.IsZero() {
 		at = time.Now()
 	}
-	b.mail.problem(b.stopGroup(job{account: account, to: to}, at.Unix(), expectedEpoch))
+	b.mail.problem(b.archiveChat(job{account: account, to: to}, at.Unix(), expectedEpoch, reason))
 }
 
-func (b *bridge) stopGroup(j job, stamp, expectedEpoch int64) error {
+func (b *bridge) archiveChat(j job, stamp, expectedEpoch int64, reason string) error {
 	m := b.mail
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -400,11 +422,15 @@ func (b *bridge) stopGroup(j job, stamp, expectedEpoch int64) error {
 	}
 	defer tx.Rollback()
 	old, err := readRoom(tx, j.account, j.to)
-	if err != nil || old.epoch == 0 || stamp < old.since || (expectedEpoch != 0 && old.epoch != expectedEpoch) {
+	if err != nil || (old.epoch == 0 && (old.mode == "off" || old.since == 0)) || stamp <= old.deleted || stamp < old.since || (expectedEpoch != 0 && old.epoch != expectedEpoch) {
 		return err
 	}
 	a, d := j.account.String(), j.to.String()
-	if _, err = tx.Exec("UPDATE rooms SET mode='off',epoch=0,since=? WHERE account=? AND dest=?", stamp, a, d); err != nil {
+	j.generation = old.generation
+	if _, err = tx.Exec("UPDATE workspaces SET status='Archived',changed=?,reason=? WHERE account=? AND dest=? AND generation=? AND status!='Archived'", stamp, reason, a, d, j.generation); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("UPDATE rooms SET mode='off',epoch=0,since=?,deleted=?,generation=generation+1 WHERE account=? AND dest=?", stamp, stamp, a, d); err != nil {
 		return err
 	}
 	ids, err := discardGroupWork(tx, a, d, time.Now().Unix(), true)
@@ -420,5 +446,14 @@ func (b *bridge) stopGroup(j job, stamp, expectedEpoch int64) error {
 		j.room = old.epoch
 		m.cache.drop(deskPath(m.folder, j))
 	}
-	return b.tasks.pauseGroup(a, d)
+	if g := b.google; g != nil {
+		g.mu.Lock()
+		for k := range g.chats {
+			if k.dest == j.to {
+				delete(g.chats, k)
+			}
+		}
+		g.mu.Unlock()
+	}
+	return b.tasks.pauseGroup(a, d, j.generation)
 }

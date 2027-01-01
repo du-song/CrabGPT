@@ -44,6 +44,9 @@ type desk struct {
 
 func deskPath(folder string, j job) string {
 	scope := j.account.String() + "|" + j.to.String()
+	if j.generation > 0 {
+		scope += fmt.Sprintf("|generation-%d", j.generation)
+	}
 	if j.room > 0 {
 		scope += fmt.Sprintf("|group-%d", j.room)
 	}

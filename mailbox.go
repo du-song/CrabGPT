@@ -57,10 +57,10 @@ func openMailbox(folder string) (*mailbox, error) {
  UPDATE inbox SET status='interrupted' WHERE status='running';
  `)
 	if err == nil {
-		err = migrateRooms(db)
+		_, err = db.Exec(transcriptSchema)
 	}
 	if err == nil {
-		_, err = db.Exec(transcriptSchema)
+		err = migrateRooms(db, folder)
 	}
 	if err != nil {
 		db.Close()
@@ -112,7 +112,7 @@ func (m *mailbox) push(j job, msg *waE2E.Message) error {
 	if !m.current(j) {
 		return nil
 	}
-	res, err := m.db.Exec("INSERT OR IGNORE INTO inbox(account,dest,mid,body,ts,room,sender,display_name) VALUES(?,?,?,?,?,?,?,?)", j.account.String(), j.to.String(), j.id, data, time.Now().Unix(), j.room, j.sender.String(), j.displayName)
+	res, err := m.db.Exec("INSERT OR IGNORE INTO inbox(account,dest,mid,body,ts,room,sender,display_name,generation) VALUES(?,?,?,?,?,?,?,?,?)", j.account.String(), j.to.String(), j.id, data, time.Now().Unix(), j.room, j.sender.String(), j.displayName, j.generation)
 	if err == nil {
 		if n, _ := res.RowsAffected(); n == 1 {
 			m.reaction(j, "👀")
@@ -127,11 +127,11 @@ func (m *mailbox) next(owner job) (job, string, error) {
 	var j job
 	var status, account, dest string
 	var sender string
-	err := m.db.QueryRow(`SELECT i.seq,i.account,i.dest,i.mid,i.body,i.status,i.ts,i.room,i.sender,i.display_name FROM inbox i
+	err := m.db.QueryRow(`SELECT i.seq,i.account,i.dest,i.mid,i.body,i.status,i.ts,i.room,i.sender,i.display_name,i.generation FROM inbox i
 	LEFT JOIN rooms g ON g.account=i.account AND g.dest=i.dest
 	WHERE i.status IN ('queued','interrupted') AND i.retry<=unixepoch() AND i.account=? AND (
 	(i.room=0 AND (g.mode='private' OR (g.mode IS NULL AND i.dest IN (?,?))))
-	OR (i.room>0 AND g.mode='on' AND g.epoch=i.room)) ORDER BY i.seq LIMIT 1`, owner.account.String(), owner.account.String(), owner.to.String()).Scan(&j.seq, &account, &dest, &j.id, &raw, &status, &received, &j.room, &sender, &j.displayName)
+	OR (i.room>0 AND g.mode='on' AND g.epoch=i.room)) ORDER BY i.seq LIMIT 1`, owner.account.String(), owner.account.String(), owner.to.String()).Scan(&j.seq, &account, &dest, &j.id, &raw, &status, &received, &j.room, &sender, &j.displayName, &j.generation)
 	if err == nil && j.room > 0 {
 		j.sender, err = types.ParseJID(sender)
 	}
@@ -169,6 +169,7 @@ func (m *mailbox) next(owner job) (job, string, error) {
 			return j, status, err
 		}
 	}
+	decoded.generation = j.generation
 	decoded.seq = j.seq
 	decoded.displayName = j.displayName
 	return decoded, status, nil
@@ -280,7 +281,7 @@ func (m *mailbox) deliver(j job, r result, workID int64) error {
 			return e
 		}
 		// Ordinary mode changes pause solo deliveries. Departure retires them.
-		if ((j.room > 0 || j.selfChat()) && !state.accepts(j)) || (state.mode == "off" && state.epoch == 0) {
+		if j.generation != state.generation || ((j.room > 0 || j.selfChat()) && !state.accepts(j)) || (state.mode == "off" && state.epoch == 0) {
 			return context.Canceled
 		}
 	}
@@ -372,12 +373,12 @@ func (m *mailbox) flush(ctx context.Context, send func(context.Context, delivery
 		var item delivery
 		var a, d string
 		var sender string
-		err := m.db.QueryRow(`SELECT o.seq,o.account,o.dest,o.mid,o.topic,o.kind,o.filename,o.target,o.final,o.body,o.attempts,o.room,o.sender,o.excerpt FROM outgoing o
+		err := m.db.QueryRow(`SELECT o.seq,o.account,o.dest,o.mid,o.topic,o.kind,o.filename,o.target,o.final,o.body,o.attempts,o.room,o.sender,o.excerpt,coalesce(g.generation,0) FROM outgoing o
 		LEFT JOIN rooms g ON g.account=o.account AND g.dest=o.dest
 		WHERE o.due<=? AND (
 		(o.room=0 AND COALESCE(g.mode,'private')='private') OR
 		(o.room=g.epoch AND g.mode='on') OR (o.room=-g.epoch AND g.mode!='private'))
-		ORDER BY o.seq LIMIT 1`, time.Now().Unix()).Scan(&item.seq, &a, &d, &item.j.outID, &item.j.topic, &item.kind, &item.name, &item.j.id, &item.final, &item.data, &item.attempts, &item.j.room, &sender, &item.j.excerpt)
+		ORDER BY o.seq LIMIT 1`, time.Now().Unix()).Scan(&item.seq, &a, &d, &item.j.outID, &item.j.topic, &item.kind, &item.name, &item.j.id, &item.final, &item.data, &item.attempts, &item.j.room, &sender, &item.j.excerpt, &item.j.generation)
 		if err == nil && item.j.room > 0 {
 			item.j.sender, err = types.ParseJID(sender)
 		}

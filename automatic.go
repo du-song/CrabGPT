@@ -121,7 +121,7 @@ func (p *automaticPool) enqueue(ctx context.Context, j job, d *desk, coding bool
 		return errors.New("automatic queue full")
 	}
 	now := time.Now()
-	row, err := p.m.db.Exec("INSERT INTO work(account,dest,topic,model,mid,prompt,stage,ts) VALUES(?,?,?,?,?,'','waiting',?)", j.account.String(), j.to.String(), j.topic, d.prefs.Model, j.id, now.Unix())
+	row, err := p.m.db.Exec("INSERT INTO work(account,dest,topic,model,mid,prompt,stage,ts,generation) VALUES(?,?,?,?,?,'','waiting',?,?)", j.account.String(), j.to.String(), j.topic, d.prefs.Model, j.id, now.Unix(), j.generation)
 	if err != nil {
 		return err
 	}

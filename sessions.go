@@ -125,7 +125,7 @@ func (s *sessions) recent(ctx context.Context, n int) ([]sessionTurn, error) {
 	return r.Data, err
 }
 func (s *sessions) search(ctx context.Context, j job, query string) (string, error) {
-	s.listFor = job{account: j.account, to: j.to}
+	s.listFor = job{account: j.account, to: j.to, generation: j.generation}
 	s.list = nil
 	p := params{"currentAccountOnly": true, "limit": 12, "sortKey": "updated_at", "useStateDbOnly": true, "sourceKinds": []string{"vscode", "cli", "appServer"}}
 	if query != "" {
@@ -215,11 +215,11 @@ func (s *sessions) selectThread(t thread, j job, fresh bool) string {
 	s.autoReview = fresh
 	s.full = nil
 	s.fresh = nil
-	s.recipient = job{account: j.account, to: j.to}
+	s.recipient = job{account: j.account, to: j.to, generation: j.generation}
 	s.watching = ""
 	s.waiting = ""
 	if s.reviewPath != "" {
-		_ = os.WriteFile(s.reviewPath, []byte(t.ID+"\n"+j.account.String()+"\n"+j.to.String()+"\n"), 0600)
+		_ = os.WriteFile(s.reviewPath, []byte(t.ID+"\n"+j.account.String()+"\n"+j.to.String()+"\n"+strconv.FormatInt(j.generation, 10)+"\n"), 0600)
 	}
 	msg := "Connected to " + t.label() + "."
 	if fresh {
@@ -371,7 +371,7 @@ func (s *sessions) chooseReview(j job) string {
 	if !j.literal(autoReviewText) && !j.literal(manualReviewText) {
 		return "Type the review setting as a separate text message without quoting another message."
 	}
-	if s.current.ID == "" || j.account != s.recipient.account || j.to != s.recipient.to {
+	if s.current.ID == "" || !j.sameWorkspace(s.recipient) {
 		return "Select a coding session first with /sessions and /use, or /new fm1."
 	}
 	s.autoReview = j.literal(autoReviewText)
@@ -468,7 +468,7 @@ func (s *sessions) handle(ctx context.Context, j job, photo []byte) (string, boo
 	if !j.chatTarget() || j.room != 0 || j.account.IsEmpty() {
 		return "", false
 	}
-	if s.current.ID != "" && (j.to != s.recipient.to || j.account != s.recipient.account) {
+	if s.current.ID != "" && !j.sameWorkspace(s.recipient) {
 		s.detach()
 		s.list = nil
 	}
@@ -502,7 +502,7 @@ func (s *sessions) handle(ctx context.Context, j job, photo []byte) (string, boo
 		reply, err = s.search(ctx, j, arg)
 	case "/use":
 		n, e := strconv.Atoi(arg)
-		if e != nil || n < 1 || n > len(s.list) || s.listFor.to != j.to || s.listFor.account != j.account {
+		if e != nil || n < 1 || n > len(s.list) || !j.sameWorkspace(s.listFor) {
 			return "Send /sessions, then /use followed by a number from the list.", true
 		}
 		var t thread

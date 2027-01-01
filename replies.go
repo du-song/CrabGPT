@@ -58,7 +58,7 @@ func (d *desk) resolveReply(ctx context.Context, j *job) (*savedFile, error) {
 		// For uploads predating the index, use only an accepted input from this
 		// activation. Match existing file bytes, never a filename from the quote.
 		var seq int64
-		err = a.db.QueryRowContext(ctx, `SELECT seq FROM inbox WHERE account=? AND dest=? AND room=? AND mid=? AND status='done' AND seq<?`, j.account.String(), j.to.String(), j.room, id, j.seq).Scan(&seq)
+		err = a.db.QueryRowContext(ctx, `SELECT seq FROM inbox WHERE account=? AND dest=? AND room=? AND generation=? AND mid=? AND status='done' AND seq<?`, j.account.String(), j.to.String(), j.room, j.generation, id, j.seq).Scan(&seq)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}

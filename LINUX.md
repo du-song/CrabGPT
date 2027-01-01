@@ -132,3 +132,14 @@ After linking WhatsApp and activating Message yourself or a one-person group, cr
 ```
 
 Restart the service and send `/google` in Message yourself or a one-person group with CrabGPT enabled. Try `/gmail` and `/cal tomorrow`. CrabGPT checks available connections when you ask. If you add a missing connection for a configured address, retry the command. Removing the configuration file and restarting disables Google access.
+
+## Managing workspaces
+
+Run these commands from the CrabGPT directory. Listing and preview work while the service runs.
+
+- `./bridge workspaces` lists active, disabled and archived workspaces with their IDs, file sizes and saved turn counts. Older groups may show a generic name until CrabGPT next receives their group information.
+- `./bridge workspaces --archived` shows archived workspaces with the date and reason.
+- `./bridge transcript WORKSPACE_ID` prints that workspace’s saved exchanges. Keep the output private.
+- `./bridge purge --older-than 90d` previews workspaces archived more than 90 days ago. Active and disabled workspaces are excluded.
+
+There is no automatic purge. To permanently remove **all** matching archives, including files, preferences, history, summaries, reminders and job records, review the preview and back up anything you need first. Stop the service with `systemctl --user stop crabgpt.service` so it cannot rewrite the schedules file during cleanup. Run `./bridge purge --older-than 90d --confirm`, then `systemctl --user start crabgpt.service`. This leaves device pairing, Google account settings and WhatsApp messages alone.

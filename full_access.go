@@ -52,7 +52,7 @@ func (s *sessions) handleFull(ctx context.Context, j job) string {
 	if !j.plain() || j.quote != "" || j.quoted != "" || !j.fullControl() || len(j.prompt) > 16000 {
 		return "Use a fresh, separate text message for Full Access."
 	}
-	if s.current.ID == "" || j.to != s.recipient.to || j.account != s.recipient.account {
+	if s.current.ID == "" || !j.sameWorkspace(s.recipient) {
 		return "Select an existing session that already has Full Access on the bridge host."
 	}
 	key := strings.ToLower(j.prompt)

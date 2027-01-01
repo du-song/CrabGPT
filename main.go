@@ -44,7 +44,8 @@ type job struct {
 	reply                             *waE2E.ContextInfo
 	replyFile                         int
 	id, quote, quoted, outID, excerpt string
-	seq, topic, room                  int64
+	seq, topic, room, generation      int64
+	chatName                          string
 	sender                            types.JID
 	displayName                       string
 	account, to                       types.JID
@@ -94,7 +95,7 @@ func (b *bridge) handle(raw any) {
 	case *events.DeleteChat:
 		// Full sync can contain old deletions. Only act on dated events.
 		if !m.FromFullSync || !m.Timestamp.IsZero() {
-			b.retireGroup(m.JID, m.Timestamp, 0)
+			b.retireChat(m.JID, m.Timestamp, 0, "chat deleted")
 		}
 	case *events.GroupInfo:
 		phone := b.client.Store.GetJID().ToNonAD()
@@ -109,7 +110,11 @@ func (b *bridge) handle(raw any) {
 			}
 		}
 		if removed {
-			b.retireGroup(m.JID, m.Timestamp, 0)
+			reason := "left group"
+			if m.Delete != nil && m.Delete.Deleted {
+				reason = "group deleted"
+			}
+			b.retireChat(m.JID, m.Timestamp, 0, reason)
 		} else if len(m.Join) > 0 || len(m.Leave) > 0 {
 			b.activeGroup(job{account: phone, to: m.JID, id: rand.Text()}, m.Timestamp.Unix(), "")
 		}
@@ -117,7 +122,7 @@ func (b *bridge) handle(raw any) {
 		phone := b.client.Store.GetJID().ToNonAD()
 		now, lid := time.Now(), b.client.Store.GetLID()
 		var group types.JID
-		var room int64
+		var room, generation int64
 		var selfOn bool
 		if m.Info.IsGroup && m.Info.Chat.Server == types.GroupServer && !phone.IsEmpty() {
 			group = m.Info.Chat
@@ -132,6 +137,7 @@ func (b *bridge) handle(raw any) {
 			if !ok {
 				return
 			}
+			generation = state.generation
 			if state.mode == "on" {
 				room = state.epoch
 			}
@@ -146,12 +152,14 @@ func (b *bridge) handle(raw any) {
 				b.mail.problem(err)
 				return
 			}
+			generation = state.generation
 			selfOn = state.mode == "private" && state.epoch > 0 && stamp >= state.since
 		}
 		j, ok := routeScoped(m, phone, lid, group, now, room, selfOn)
 		if !ok || phone.IsEmpty() {
 			return
 		}
+		j.generation = generation
 		// Ignore quoted setup commands instead of forwarding them to the model.
 		if j.selfChat() {
 			if word, _ := splitFirst(j.prompt); strings.EqualFold(word, "/crab") {
@@ -168,8 +176,8 @@ func (b *bridge) handle(raw any) {
 }
 func (b *bridge) worker(ctx context.Context) {
 	type conversation struct {
-		account, to types.JID
-		room        int64
+		account, to      types.JID
+		room, generation int64
 	}
 	chats := make(map[conversation]*desk)
 	api := &appServer{}
@@ -247,7 +255,7 @@ func (b *bridge) worker(ctx context.Context) {
 			continue
 		}
 		// Every activation is isolated from the solo chat and earlier activations.
-		key := conversation{j.account, j.to, j.room}
+		key := conversation{j.account, j.to, j.room, j.generation}
 		d := chats[key]
 		if d == nil {
 			d = m.openDesk(j)
@@ -277,8 +285,12 @@ func (b *bridge) worker(ctx context.Context) {
 		if ui.full != nil && j.to == ui.recipient.to && !j.fullControl() {
 			ui.full = nil
 		}
+		if ui.current.ID != "" && j.to == ui.recipient.to && !j.sameWorkspace(ui.recipient) {
+			ui.detach()
+			ui.list = nil
+		}
 		previous := ui.current.ID
-		coding := previous != "" && j.to == ui.recipient.to && j.account == ui.recipient.account
+		coding := previous != "" && j.sameWorkspace(ui.recipient)
 		var reply result
 		if coding {
 			j.topic = -1
@@ -400,6 +412,12 @@ func (b *bridge) serve(ctx context.Context, w http.ResponseWriter, r *http.Reque
 }
 func main() {
 	if len(os.Args) > 1 {
+		if os.Args[1] == "workspaces" || os.Args[1] == "purge" {
+			if err := workspaceCommand(".state", os.Args[1:], os.Stdout); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
 		if os.Args[1] == "transcript" && len(os.Args) <= 3 {
 			if err := showTranscript(".state/mailbox.db", os.Args[2:], os.Stdout); err != nil {
 				log.Fatal(err)
@@ -412,7 +430,7 @@ func main() {
 			}
 			return
 		}
-		fmt.Fprintln(os.Stderr, "Usage: bridge [doctor | transcript [scope]]")
+		fmt.Fprintln(os.Stderr, "Usage: bridge [doctor | transcript [scope] | workspaces [--archived] | purge --older-than 90d [--confirm]]")
 		os.Exit(2)
 	}
 	n, err := modelLimit()
@@ -442,6 +460,11 @@ func runBridge() bool {
 	if err = os.MkdirAll(".state", 0700); err != nil {
 		log.Fatal(err)
 	}
+	lock, err := workspaceLock(".state")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer lock.Close()
 	db, err := sqlstore.New(ctx, "sqlite3", "file:.state/device.db?_foreign_keys=on&_busy_timeout=5000", nil)
 	if err != nil {
 		log.Fatal(err)

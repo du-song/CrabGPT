@@ -87,9 +87,10 @@ func TestHandoffOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "handoff")
 	id := "11111111-1111-1111-1111-111111111111"
 	j := localChat()
+	j.generation = 2
 	s := sessions{reviewPath: path}
 	s.selectThread(thread{ID: id}, j, false)
-	if takeHandoff(path) != (handoff{id, j.account, j.to}) || takeHandoff(path).id != "" {
+	if takeHandoff(path) != (handoff{id, j.account, j.to, j.generation}) || takeHandoff(path).id != "" {
 		t.Fatal("handoff must be single use and scoped to the original chat")
 	}
 	if err := os.WriteFile(path, []byte(id+"\n"), 0600); err != nil {

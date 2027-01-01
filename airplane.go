@@ -126,7 +126,7 @@ func (m *mailbox) airplane(j job, req flightRequest, now time.Time) error {
 	if err != nil || !state.accepts(j) {
 		return err
 	}
-	row, err := tx.Exec("INSERT OR IGNORE INTO inbox(account,dest,mid,status,ts,room,sender) VALUES(?,?,?,'done',?,?,?)", a, d, j.id, now.Unix(), j.room, j.sender.String())
+	row, err := tx.Exec("INSERT OR IGNORE INTO inbox(account,dest,mid,status,ts,room,sender,generation) VALUES(?,?,?,'done',?,?,?,?)", a, d, j.id, now.Unix(), j.room, j.sender.String(), j.generation)
 	if err != nil {
 		return err
 	}

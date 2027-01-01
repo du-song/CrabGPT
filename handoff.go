@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 type handoff struct {
 	id             string
 	account, group types.JID
+	generation     int64
 }
 
 func takeHandoff(path string) handoff {
@@ -35,7 +37,7 @@ func takeHandoff(path string) handoff {
 		return handoff{}
 	}
 	fields := strings.Fields(string(data))
-	if len(fields) != 3 || !threadID.MatchString(fields[0]) {
+	if (len(fields) != 3 && len(fields) != 4) || !threadID.MatchString(fields[0]) {
 		return handoff{}
 	}
 	account, a := types.ParseJID(fields[1])
@@ -43,7 +45,14 @@ func takeHandoff(path string) handoff {
 	if a != nil || g != nil || account.IsEmpty() || !(job{account: account, to: group}).chatTarget() {
 		return handoff{}
 	}
-	return handoff{fields[0], account, group}
+	var generation int64
+	if len(fields) == 4 {
+		generation, err = strconv.ParseInt(fields[3], 10, 64)
+		if err != nil || generation < 0 {
+			return handoff{}
+		}
+	}
+	return handoff{fields[0], account, group, generation}
 }
 
 func (b *bridge) restoreAfterUpdate(ctx context.Context, s *sessions, saved handoff) {
@@ -63,7 +72,7 @@ func (b *bridge) restoreAfterUpdate(ctx context.Context, s *sessions, saved hand
 		if !b.client.IsLoggedIn() {
 			continue
 		}
-		j := job{account: saved.account, to: saved.group}
+		j := job{account: saved.account, to: saved.group, generation: saved.generation}
 		if !b.allowed(ctx, j) {
 			return
 		}

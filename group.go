@@ -19,6 +19,10 @@ func (j job) selfChat() bool {
 	return j.account.User != "" && j.account.Server == types.DefaultUserServer && j.to == j.account
 }
 
+func (j job) sameWorkspace(other job) bool {
+	return j.to == other.to && j.account == other.account && j.room == other.room && j.generation == other.generation
+}
+
 func (j job) chatTarget() bool {
 	return j.to.Server == types.GroupServer && j.to.User != "" || j.room == 0 && j.selfChat()
 }
@@ -33,20 +37,21 @@ func privateGroup(g *types.GroupInfo, target, phone, lid types.JID) bool {
 
 // Only a fresh, complete membership response can enable solo tools.
 // Only definitive membership errors can retire a chat. Transient failures leave it untouched.
-func (b *bridge) groupMode(ctx context.Context, j job, epoch int64) string {
+func (b *bridge) groupMode(ctx context.Context, j *job, epoch int64) string {
 	id := j.to
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	g, err := b.groupInfo(ctx, id)
 	if errors.Is(err, whatsmeow.ErrNotInGroup) || errors.Is(err, whatsmeow.ErrGroupNotFound) {
 		if epoch > 0 && j.account == b.client.Store.GetJID().ToNonAD() {
-			b.retireGroup(id, time.Now(), epoch)
+			b.retireChat(id, time.Now(), epoch, "membership lost")
 		}
 		return ""
 	}
 	if err != nil || g == nil || g.JID != id || g.Suspended || g.IsParent || !g.LinkedParentJID.IsEmpty() {
 		return ""
 	}
+	j.chatName = g.Name
 	if privateGroup(g, id, b.client.Store.GetJID(), b.client.Store.GetLID()) {
 		return "private"
 	}
@@ -69,9 +74,13 @@ func (b *bridge) activeGroup(j job, stamp int64, cmd string) (roomState, bool) {
 	if stamp < state.since || (cmd == "" && (state.epoch == 0 || state.mode == "off")) {
 		return roomState{}, false
 	}
-	mode := b.groupMode(b.ctx, j, state.epoch)
+	mode := b.groupMode(b.ctx, &j, state.epoch)
 	if mode == "" || j.account != b.client.Store.GetJID().ToNonAD() {
 		return roomState{}, false
+	}
+	if j.chatName != "" && state.epoch > 0 {
+		_, e := b.mail.db.Exec("UPDATE workspaces SET name=? WHERE account=? AND dest=? AND generation=? AND name!=?", j.chatName, j.account.String(), j.to.String(), state.generation, j.chatName)
+		b.mail.problem(e)
 	}
 	if cmd == "on" {
 		b.mail.problem(b.mail.changeRoom(j, mode, stamp, 0))
@@ -107,5 +116,5 @@ func (b *bridge) allowed(ctx context.Context, j job) bool {
 	}
 	state, err := readRoom(b.mail.db, j.account, j.to)
 	return err == nil && state.epoch > 0 && j.to.Server == types.GroupServer &&
-		b.groupMode(ctx, j, state.epoch) == "private" && b.mail.current(j)
+		b.groupMode(ctx, &j, state.epoch) == "private" && b.mail.current(j)
 }

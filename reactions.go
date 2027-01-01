@@ -17,8 +17,8 @@ func (m *mailbox) reaction(j job, emoji string) {
 	}
 	_, err := m.db.Exec(`INSERT OR REPLACE INTO reactions(account,dest,target,emoji,ts,room,sender)
 		SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE NOT EXISTS
-		(SELECT 1 FROM rooms WHERE account=?1 AND dest=?2 AND mode='off' AND epoch=0)`,
-		j.account.String(), j.to.String(), j.id, emoji, time.Now().Unix(), j.room, j.sender.String())
+		(SELECT 1 FROM rooms WHERE account=?1 AND dest=?2 AND (generation!=?8 OR (mode='off' AND epoch=0)))`,
+		j.account.String(), j.to.String(), j.id, emoji, time.Now().Unix(), j.room, j.sender.String(), j.generation)
 	m.problem(err)
 }
 func completion(r result) string {
@@ -41,10 +41,10 @@ func (m *mailbox) reactOnce(ctx context.Context, send func(context.Context, job,
 	var j job
 	now := time.Now().Unix()
 	var sender string
-	err := m.db.QueryRow(`SELECT r.seq,r.account,r.dest,r.target,r.emoji,r.room,r.sender FROM reactions r
+	err := m.db.QueryRow(`SELECT r.seq,r.account,r.dest,r.target,r.emoji,r.room,r.sender,coalesce(g.generation,0) FROM reactions r
 	LEFT JOIN rooms g ON g.account=r.account AND g.dest=r.dest
 	WHERE r.due<=? AND ((r.room=0 AND COALESCE(g.mode,'private')='private') OR (r.room=g.epoch AND g.mode='on'))
-	ORDER BY r.seq LIMIT 1`, now).Scan(&seq, &account, &group, &j.id, &emoji, &j.room, &sender)
+	ORDER BY r.seq LIMIT 1`, now).Scan(&seq, &account, &group, &j.id, &emoji, &j.room, &sender, &j.generation)
 	if err == nil && j.room > 0 {
 		j.sender, err = types.ParseJID(sender)
 	}

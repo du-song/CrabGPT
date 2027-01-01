@@ -57,7 +57,7 @@ func (m *mailbox) submit(j job, model, prompt string) string {
 	if !m.current(j) {
 		return "Chat unavailable."
 	}
-	r, err := m.db.Exec("INSERT INTO work(account,dest,topic,model,mid,prompt,stage,ts) VALUES(?,?,?,?,?,?,'queued',?)", j.account.String(), j.to.String(), j.topic, model, j.id, prompt, time.Now().Unix())
+	r, err := m.db.Exec("INSERT INTO work(account,dest,topic,model,mid,prompt,stage,ts,generation) VALUES(?,?,?,?,?,?,'queued',?,?)", j.account.String(), j.to.String(), j.topic, model, j.id, prompt, time.Now().Unix(), j.generation)
 	if err != nil {
 		m.problem(err)
 		return "I couldn't queue that job. Check bridge health."
@@ -70,7 +70,7 @@ func (m *mailbox) jobList(j job, id int64) string {
 	return m.jobsFor(j, id, false)
 }
 func (m *mailbox) jobsFor(j job, id int64, activeOnly bool) string {
-	rows, err := m.db.Query("SELECT id,stage,ts,finished FROM work WHERE account=? AND dest=? AND ((?=0 AND topic>=-1) OR topic=?) AND (?=0 OR id=?) AND (?=0 OR finished=0) ORDER BY finished=0 DESC,id DESC LIMIT 20", j.account.String(), j.to.String(), j.room, -j.room-1, id, id, activeOnly)
+	rows, err := m.db.Query("SELECT id,stage,ts,finished FROM work WHERE account=? AND dest=? AND generation=? AND ((?=0 AND topic>=-1) OR topic=?) AND (?=0 OR id=?) AND (?=0 OR finished=0) ORDER BY finished=0 DESC,id DESC LIMIT 20", j.account.String(), j.to.String(), j.generation, j.room, -j.room-1, id, id, activeOnly)
 	if err != nil {
 		return "Couldn’t check jobs."
 	}
@@ -107,7 +107,7 @@ func (m *mailbox) cancelJob(j job, id int64) string {
 	}
 	defer tx.Rollback()
 	var auto bool
-	err = tx.QueryRow("SELECT mid,prompt='' FROM work WHERE id=? AND account=? AND dest=? AND ((?=0 AND topic>=-1) OR topic=?) AND finished=0", id, j.account.String(), j.to.String(), j.room, -j.room-1).Scan(&j.id, &auto)
+	err = tx.QueryRow("SELECT mid,prompt='' FROM work WHERE id=? AND account=? AND dest=? AND generation=? AND ((?=0 AND topic>=-1) OR topic=?) AND finished=0", id, j.account.String(), j.to.String(), j.generation, j.room, -j.room-1).Scan(&j.id, &auto)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "That job is already finished or unavailable in this chat."
 	}
@@ -146,12 +146,12 @@ func (m *mailbox) startWork(ctx context.Context, owner job, run func(context.Con
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for len(m.running) < 3 && !m.draining.Load() && ctx.Err() == nil {
-		w := workItem{j: job{account: owner.account, to: owner.to, room: owner.room}}
+		w := workItem{j: job{account: owner.account, to: owner.to, room: owner.room, generation: owner.generation}}
 		var sender string
 		err := m.db.QueryRow(`SELECT w.id,w.topic,w.model,w.mid,w.prompt,COALESCE(i.sender,'')
         FROM work w LEFT JOIN inbox i ON i.account=w.account AND i.dest=w.dest AND i.mid=w.mid
-        WHERE w.account=? AND w.dest=? AND ((?=0 AND w.topic>=-1) OR w.topic=?)
-        AND w.stage='queued' AND w.retry<=? ORDER BY w.id LIMIT 1`, owner.account.String(), owner.to.String(), owner.room, -owner.room-1, time.Now().Unix()).Scan(&w.id, &w.j.topic, &w.model, &w.j.id, &w.prompt, &sender)
+        WHERE w.account=? AND w.dest=? AND w.generation=? AND ((?=0 AND w.topic>=-1) OR w.topic=?)
+        AND w.stage='queued' AND w.retry<=? ORDER BY w.id LIMIT 1`, owner.account.String(), owner.to.String(), owner.generation, owner.room, -owner.room-1, time.Now().Unix()).Scan(&w.id, &w.j.topic, &w.model, &w.j.id, &w.prompt, &sender)
 		if err == nil && owner.room > 0 {
 			w.j.sender, err = types.ParseJID(sender)
 		}
@@ -330,7 +330,7 @@ func (m *mailbox) researchCommand(j job, model, arg string) result {
 		return result{text: m.submit(j, model, "/research "+arg), reaction: "-"}
 	}
 	var id int64
-	err := m.db.QueryRow("SELECT id FROM work WHERE account=? AND dest=? AND topic=? AND finished=0 AND prompt LIKE '/research %' ORDER BY id DESC LIMIT 1", j.account.String(), j.to.String(), j.topic).Scan(&id)
+	err := m.db.QueryRow("SELECT id FROM work WHERE account=? AND dest=? AND generation=? AND topic=? AND finished=0 AND prompt LIKE '/research %' ORDER BY id DESC LIMIT 1", j.account.String(), j.to.String(), j.generation, j.topic).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return say("No active research in this chat. Say “show jobs” to see other work.")
 	}

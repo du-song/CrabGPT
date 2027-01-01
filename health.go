@@ -17,7 +17,7 @@ func (b *bridge) owner() job {
 
 func (b *bridge) activeChats(includeShared bool) []job {
 	owner := b.owner()
-	rows, err := b.mail.db.Query("SELECT dest,CASE WHEN mode='on' THEN epoch ELSE 0 END FROM rooms WHERE account=? AND (mode='private' OR (? AND mode='on')) AND epoch>0", owner.account.String(), includeShared)
+	rows, err := b.mail.db.Query("SELECT dest,generation,CASE WHEN mode='on' THEN epoch ELSE 0 END FROM rooms WHERE account=? AND (mode='private' OR (? AND mode='on')) AND epoch>0", owner.account.String(), includeShared)
 	if err != nil {
 		b.mail.problem(err)
 		return nil
@@ -26,13 +26,13 @@ func (b *bridge) activeChats(includeShared bool) []job {
 	var chats []job
 	for rows.Next() {
 		var dest string
-		var room int64
-		if err = rows.Scan(&dest, &room); err != nil {
+		var room, generation int64
+		if err = rows.Scan(&dest, &generation, &room); err != nil {
 			b.mail.problem(err)
 			return nil
 		}
 		id, err := types.ParseJID(dest)
-		j := job{account: owner.account, to: id, room: room}
+		j := job{account: owner.account, to: id, room: room, generation: generation}
 		if err == nil && j.chatTarget() {
 			chats = append(chats, j)
 		}
@@ -172,7 +172,7 @@ func activityRequest(j job) bool {
 // This view stays local, even when all model slots are busy.
 func (b *bridge) activity(j job, ui *sessions) string {
 	lines := []string{"CrabGPT · activity"}
-	if ui.current.ID != "" && ui.recipient.account == j.account && ui.recipient.to == j.to {
+	if ui.current.ID != "" && j.sameWorkspace(ui.recipient) {
 		state := ui.current.state()
 		if ui.watching != "" && len(ui.current.Status.ActiveFlags) == 0 {
 			state = "Watching for a result"

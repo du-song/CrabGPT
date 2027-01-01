@@ -71,11 +71,11 @@ func (b *bridge) sendNotice(ctx context.Context, j job, id, text string) bool {
 func (t scheduledTask) recipient() (job, bool) {
 	account, e := types.ParseJID(t.Account)
 	group, g := types.ParseJID(t.Group)
-	j := job{account: account, to: group, room: t.Room}
+	j := job{account: account, to: group, room: t.Room, generation: t.Generation}
 	return j, t.Room >= 0 && e == nil && g == nil && !account.IsEmpty() && j.chatTarget()
 }
 func (t scheduledTask) belongs(j job) bool {
-	return t.Account == j.account.String() && t.Group == j.to.String() && t.Room == j.room
+	return t.Account == j.account.String() && t.Group == j.to.String() && t.Room == j.room && t.Generation == j.generation
 }
 
 // Caller holds mu. Replace the file first so a positive chat reply always
@@ -122,7 +122,7 @@ func (s *scheduler) saveBook(next taskBook) error {
 }
 
 // Leaving a group must also stop any reminder already being generated.
-func (s *scheduler) pauseGroup(account, group string) error {
+func (s *scheduler) pauseGroup(account, group string, generation int64) error {
 	if s == nil {
 		return nil
 	}
@@ -133,7 +133,7 @@ func (s *scheduler) pauseGroup(account, group string) error {
 	changed := false
 	for i := range next.Tasks {
 		t := &next.Tasks[i]
-		if t.Account != account || t.Group != group {
+		if t.Account != account || t.Group != group || t.Generation != generation {
 			continue
 		}
 		if r := s.active[t.ID]; r != nil {
@@ -189,6 +189,7 @@ func (s *scheduler) manage(j job, model string, in intent) string {
 		t.Account = j.account.String()
 		t.Group = j.to.String()
 		t.Room = j.room
+		t.Generation = j.generation
 		t.Model = model
 		if err := s.save(t, false); err != nil {
 			return saveError
