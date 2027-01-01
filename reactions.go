@@ -15,7 +15,10 @@ func (m *mailbox) reaction(j job, emoji string) {
 	if j.id == "" || j.to.Server != types.GroupServer || emoji == "" || emoji == "-" {
 		return
 	}
-	_, err := m.db.Exec("INSERT OR REPLACE INTO reactions(account,dest,target,emoji,ts,room,sender) VALUES(?,?,?,?,?,?,?)", j.account.String(), j.to.String(), j.id, emoji, time.Now().Unix(), j.room, j.sender.String())
+	_, err := m.db.Exec(`INSERT OR REPLACE INTO reactions(account,dest,target,emoji,ts,room,sender)
+		SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE NOT EXISTS
+		(SELECT 1 FROM rooms WHERE account=?1 AND dest=?2 AND mode='off' AND epoch=0)`,
+		j.account.String(), j.to.String(), j.id, emoji, time.Now().Unix(), j.room, j.sender.String())
 	m.problem(err)
 }
 func completion(r result) string {

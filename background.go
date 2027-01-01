@@ -52,6 +52,11 @@ func (m *mailbox) submit(j job, model, prompt string) string {
 	if j.to.Server != types.GroupServer || strings.TrimSpace(prompt) == "" || len(prompt) > 16000 {
 		return "Give me a standalone background request under 16 KB."
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.current(j) {
+		return "Group unavailable."
+	}
 	r, err := m.db.Exec("INSERT INTO work(account,dest,topic,model,mid,prompt,stage,ts) VALUES(?,?,?,?,?,?,'queued',?)", j.account.String(), j.to.String(), j.topic, model, j.id, prompt, time.Now().Unix())
 	if err != nil {
 		m.problem(err)

@@ -90,6 +90,11 @@ func (s *scheduler) save(t scheduledTask, remove bool) error {
 		next.Tasks = append(next.Tasks, t)
 		next.LastID = max(next.LastID, t.ID)
 	}
+	return s.saveBook(next)
+}
+
+// Caller holds s.mu.
+func (s *scheduler) saveBook(next taskBook) error {
 	raw, err := json.Marshal(next)
 	if err != nil {
 		return err
@@ -115,6 +120,37 @@ func (s *scheduler) save(t scheduledTask, remove bool) error {
 	return err
 }
 
+// Leaving a group must also stop any reminder already being generated.
+func (s *scheduler) pauseGroup(account, group string) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.book
+	next.Tasks = append([]scheduledTask(nil), s.book.Tasks...)
+	changed := false
+	for i := range next.Tasks {
+		t := &next.Tasks[i]
+		if t.Account != account || t.Group != group {
+			continue
+		}
+		if r := s.active[t.ID]; r != nil {
+			r.cancel()
+			delete(s.active, t.ID)
+		}
+		if !t.Paused || t.Pending != "" {
+			t.Paused = true
+			t.Pending, t.MessageID = "", ""
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.saveBook(next)
+}
+
 const saveError = "I couldn’t save the schedule change on the bridge host. Check “show my tasks” before retrying."
 
 func (s *scheduler) manage(j job, model string, in intent) string {
@@ -126,6 +162,9 @@ func (s *scheduler) manage(j job, model string, in intent) string {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.mail != nil && !s.mail.current(j) {
+		return "Group unavailable."
+	}
 	var own []scheduledTask
 	for _, t := range s.book.Tasks {
 		if t.belongs(j) {

@@ -164,7 +164,7 @@ func (p *automaticPool) enqueue(ctx context.Context, j job, d *desk, coding bool
 		p.m.stage(id, stage)
 	}}
 	p.m.mu.Lock()
-	if j.room > 0 && !p.m.current(j) {
+	if !p.m.current(j) {
 		cancel()
 		p.m.mu.Unlock()
 		_, _ = p.m.db.Exec("UPDATE work SET stage='cancelled',finished=? WHERE id=?", now.Unix(), id)
@@ -269,7 +269,9 @@ func (p *automaticPool) finish(a *automaticJob) {
 	defer p.launch()
 	defer p.release(a)
 	if a.ctx.Err() != nil {
-		p.m.reaction(a.j, "🛑")
+		if p.m.current(a.j) {
+			p.m.reaction(a.j, "🛑")
+		}
 		return
 	}
 	d, v, r := a.live, &a.view, a.reply

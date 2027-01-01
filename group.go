@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -20,11 +22,18 @@ func privateGroup(g *types.GroupInfo, target, phone, lid types.JID) bool {
 }
 
 // Only a fresh, complete membership response can enable solo tools.
-// A failed lookup must never change the audience of an existing chat.
-func (b *bridge) groupMode(ctx context.Context, id types.JID) string {
+// Only definitive membership errors can retire a chat. Transient failures leave it untouched.
+func (b *bridge) groupMode(ctx context.Context, j job, epoch int64) string {
+	id := j.to
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	g, err := b.groupInfo(ctx, id)
+	if errors.Is(err, whatsmeow.ErrNotInGroup) || errors.Is(err, whatsmeow.ErrGroupNotFound) {
+		if epoch > 0 && j.account == b.client.Store.GetJID().ToNonAD() {
+			b.retireGroup(id, time.Now(), epoch)
+		}
+		return ""
+	}
 	if err != nil || g == nil || g.JID != id || g.Suspended || g.IsParent || !g.LinkedParentJID.IsEmpty() {
 		return ""
 	}
@@ -50,7 +59,7 @@ func (b *bridge) activeGroup(j job, stamp int64, cmd string) (roomState, bool) {
 	if stamp < state.since || (cmd == "" && (state.epoch == 0 || state.mode == "off")) {
 		return roomState{}, false
 	}
-	mode := b.groupMode(b.ctx, j.to)
+	mode := b.groupMode(b.ctx, j, state.epoch)
 	if mode == "" || j.account != b.client.Store.GetJID().ToNonAD() {
 		return roomState{}, false
 	}
@@ -87,5 +96,5 @@ func (b *bridge) allowed(ctx context.Context, j job) bool {
 	}
 	state, err := readRoom(b.mail.db, j.account, j.to)
 	return err == nil && state.epoch > 0 && j.to.Server == types.GroupServer &&
-		b.groupMode(ctx, j.to) == "private" && b.mail.current(j)
+		b.groupMode(ctx, j, state.epoch) == "private" && b.mail.current(j)
 }

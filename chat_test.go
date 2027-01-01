@@ -16,15 +16,18 @@ func TestFilter(t *testing.T) {
 	lid := types.NewJID("456", types.HiddenUserServer)
 	other := types.NewJID("789", types.DefaultUserServer)
 	now := time.Now()
-	s := "/gpt hello"
+	s := "hello"
 	m := &events.Message{Info: types.MessageInfo{ID: "test", Timestamp: now, MessageSource: types.MessageSource{IsFromMe: true, Chat: phone, Sender: lid}}, Message: &waE2E.Message{Conversation: &s}}
 	check := func(want bool) {
 		t.Helper()
-		j, ok := route(m, phone, lid, types.EmptyJID, now)
+		j, ok := routeScoped(m, phone, lid, types.EmptyJID, now, 0, true)
 		got := j.prompt
 		if ok != want || (want && got != "hello") {
 			t.Errorf("got %q, %t", got, ok)
 		}
+	}
+	if _, ok := route(m, phone, lid, types.EmptyJID, now); ok {
+		t.Fatal("self notes must default to off")
 	}
 	check(true)
 	m.Info.Chat = other
@@ -46,10 +49,10 @@ func TestFilter(t *testing.T) {
 	m.Info.Timestamp = now.Add(-time.Hour)
 	check(false)
 	m.Info.Timestamp = now
-	for _, s = range []string{"ordinary note", "/gptish text", "GPT · /gpt echo"} {
+	for _, s = range []string{"@ordinary note", "🦀 reply", "GPT · echo"} {
 		check(false)
 	}
-	s = "/gpt hello"
+	s = "hello"
 	m.Message = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: &s}}
 	check(true)
 }
@@ -71,7 +74,7 @@ func TestSelfCode(t *testing.T) {
 	j := localChat()
 	j.to = j.account
 	d := loadDesk(t.TempDir(), j)
-	for _, prompt := range []string{"/gpt /run return 42", "/gpt Run this code: return 42"} {
+	for _, prompt := range []string{"/run return 42", "Run this code: return 42"} {
 		msg, ok := replayMessage(job{account: j.account, to: j.to, id: "test"}, &waE2E.Message{Conversation: &prompt})
 		if !ok {
 			t.Fatal("self-chat command missed")

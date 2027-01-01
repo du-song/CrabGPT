@@ -91,9 +91,26 @@ func (b *bridge) handle(raw any) {
 			b.state = state{Status: "reconnecting"}
 		}
 		b.mu.Unlock()
+	case *events.DeleteChat:
+		// Full sync can contain old deletions. Only act on dated events.
+		if !m.FromFullSync || !m.Timestamp.IsZero() {
+			b.retireGroup(m.JID, m.Timestamp, 0)
+		}
 	case *events.GroupInfo:
 		phone := b.client.Store.GetJID().ToNonAD()
-		if !phone.IsEmpty() && m.JID.Server == types.GroupServer && (len(m.Join) > 0 || len(m.Leave) > 0) {
+		if phone.IsEmpty() || m.JID.Server != types.GroupServer {
+			return
+		}
+		removed := m.Delete != nil && m.Delete.Deleted
+		for _, id := range m.Leave {
+			if own(id, phone, b.client.Store.GetLID()) {
+				removed = true
+				break
+			}
+		}
+		if removed {
+			b.retireGroup(m.JID, m.Timestamp, 0)
+		} else if len(m.Join) > 0 || len(m.Leave) > 0 {
 			b.activeGroup(job{account: phone, to: m.JID, id: rand.Text()}, m.Timestamp.Unix(), "")
 		}
 	case *events.Message:
@@ -101,12 +118,13 @@ func (b *bridge) handle(raw any) {
 		now, lid := time.Now(), b.client.Store.GetLID()
 		var group types.JID
 		var room int64
+		var selfOn bool
 		if m.Info.IsGroup && m.Info.Chat.Server == types.GroupServer && !phone.IsEmpty() {
 			group = m.Info.Chat
 			cmd := roomCommand(m, phone, lid, now)
 			if cmd == "" {
 				// Reject ignored, stale and malformed traffic before any lookup.
-				if _, ok := routeScoped(m, phone, lid, group, now, 1); !ok {
+				if _, ok := routeScoped(m, phone, lid, group, now, 1, false); !ok {
 					return
 				}
 			}
@@ -117,10 +135,28 @@ func (b *bridge) handle(raw any) {
 			if state.mode == "on" {
 				room = state.epoch
 			}
+		} else if !m.Info.IsGroup && !phone.IsEmpty() && m.Info.IsFromMe && own(m.Info.Chat, phone, lid) {
+			stamp := m.Info.Timestamp.Unix()
+			if cmd := roomCommand(m, phone, lid, now); cmd != "" {
+				b.mail.problem(b.mail.changeRoom(job{account: phone, to: phone, id: m.Info.ID}, cmd, stamp, 0))
+				return
+			}
+			state, err := readRoom(b.mail.db, phone, phone)
+			if err != nil {
+				b.mail.problem(err)
+				return
+			}
+			selfOn = state.epoch > 0 && stamp >= state.since
 		}
-		j, ok := routeScoped(m, phone, lid, group, now, room)
+		j, ok := routeScoped(m, phone, lid, group, now, room, selfOn)
 		if !ok || phone.IsEmpty() {
 			return
+		}
+		// Ignore quoted setup commands instead of forwarding them to the model.
+		if j.to == j.account {
+			if word, _ := splitFirst(j.prompt); strings.EqualFold(word, "/crab") {
+				return
+			}
 		}
 		if req := flightControl(m, j, lid); req.action != "" {
 			b.mail.problem(b.mail.airplane(j, req, now))

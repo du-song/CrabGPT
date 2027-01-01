@@ -106,6 +106,12 @@ func (m *mailbox) push(j job, msg *waE2E.Message) error {
 	if err != nil {
 		return err
 	}
+	// A leave event may have arrived while membership was being checked.
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.current(j) {
+		return nil
+	}
 	res, err := m.db.Exec("INSERT OR IGNORE INTO inbox(account,dest,mid,body,ts,room,sender,display_name) VALUES(?,?,?,?,?,?,?,?)", j.account.String(), j.to.String(), j.id, data, time.Now().Unix(), j.room, j.sender.String(), j.displayName)
 	if err == nil {
 		if n, _ := res.RowsAffected(); n == 1 {
@@ -268,12 +274,13 @@ func (m *mailbox) deliver(j job, r result, workID int64) error {
 	}
 	defer tx.Rollback()
 	now := time.Now().Unix()
-	if j.room > 0 {
+	if j.to.Server == types.GroupServer {
 		state, e := readRoom(tx, j.account, j.to)
 		if e != nil {
 			return e
 		}
-		if !state.accepts(j) {
+		// Ordinary mode changes pause solo deliveries. Departure retires them.
+		if (j.room > 0 && !state.accepts(j)) || (state.mode == "off" && state.epoch == 0) {
 			return context.Canceled
 		}
 	}

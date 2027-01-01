@@ -27,10 +27,10 @@ func isBridgeReply(text string) bool {
 }
 
 func route(m *events.Message, phone, lid, group types.JID, now time.Time) (job, bool) {
-	return routeScoped(m, phone, lid, group, now, 0)
+	return routeScoped(m, phone, lid, group, now, 0, false)
 }
 
-func routeScoped(m *events.Message, phone, lid, group types.JID, now time.Time, room int64) (job, bool) {
+func routeScoped(m *events.Message, phone, lid, group types.JID, now time.Time, room int64, selfOn bool) (job, bool) {
 	i := m.Info
 	var j job
 	isOwner := own(i.Sender, phone, lid)
@@ -57,7 +57,7 @@ func routeScoped(m *events.Message, phone, lid, group types.JID, now time.Time, 
 			return j, false
 		}
 		j.to = group
-	} else if !own(i.Chat, phone, lid) {
+	} else if !selfOn || !own(i.Chat, phone, lid) {
 		return j, false
 	}
 	if d := i.DeviceSentMeta; d != nil && d.DestinationJID != "" {
@@ -66,11 +66,9 @@ func routeScoped(m *events.Message, phone, lid, group types.JID, now time.Time, 
 			return j, false
 		}
 	}
-	if i.IsGroup {
-		for _, text := range []string{m.Message.GetConversation(), m.Message.GetExtendedTextMessage().GetText(), m.Message.GetDocumentMessage().GetCaption(), m.Message.GetImageMessage().GetCaption(), m.Message.GetVideoMessage().GetCaption()} {
-			if strings.HasPrefix(strings.TrimSpace(text), "@") {
-				return j, false
-			}
+	for _, text := range []string{m.Message.GetConversation(), m.Message.GetExtendedTextMessage().GetText(), m.Message.GetDocumentMessage().GetCaption(), m.Message.GetImageMessage().GetCaption(), m.Message.GetVideoMessage().GetCaption()} {
+		if strings.HasPrefix(strings.TrimSpace(text), "@") {
+			return j, false
 		}
 	}
 	if doc := m.Message.GetDocumentMessage(); doc != nil {
@@ -99,7 +97,7 @@ func routeScoped(m *events.Message, phone, lid, group types.JID, now time.Time, 
 	}
 	audio := m.Message.GetAudioMessage()
 	if audio != nil {
-		if !i.IsGroup || audio.GetViewOnce() || audio.GetContextInfo().GetIsForwarded() {
+		if (!i.IsGroup && !audio.GetPTT()) || audio.GetViewOnce() || audio.GetContextInfo().GetIsForwarded() || audio.GetContextInfo().GetForwardingScore() > 0 {
 			return j, false
 		}
 		if audio.GetPTT() {
@@ -129,14 +127,7 @@ func routeScoped(m *events.Message, phone, lid, group types.JID, now time.Time, 
 	if s == "" || isBridgeReply(s) {
 		return j, false
 	}
-	if s == "/gpt" || strings.HasPrefix(s, "/gpt ") || strings.HasPrefix(s, "/gpt\n") {
-		s = strings.TrimSpace(s[4:])
-		j.reset = s == "reset"
-	} else if !i.IsGroup {
-		return j, false
-	} else {
-		j.reset = s == "/reset"
-	}
+	j.reset = s == "/reset"
 	if room > 0 {
 		word, _ := splitFirst(s)
 		if strings.EqualFold(word, "/crab") || strings.HasPrefix(s, "@") {
@@ -187,7 +178,8 @@ func replayMessage(j job, msg *waE2E.Message) (job, bool) {
 		e.Info.Sender = j.sender
 		e.Info.IsFromMe = j.sender == j.account
 	}
-	return routeScoped(e, j.account, types.EmptyJID, j.to, now, j.room)
+	// Self notes passed the activation check before they entered the inbox.
+	return routeScoped(e, j.account, types.EmptyJID, j.to, now, j.room, j.to == j.account)
 }
 
 type turn struct{ Question, Answer string }

@@ -195,7 +195,7 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 		return say("Please shorten your message to under 16 KB."), nil
 	}
 	if j.prompt == "" {
-		return say("Send /gpt followed by your question. Use /gpt reset to clear context."), nil
+		return say("Send a question or voice note. Use /reset to clear context."), nil
 	}
 	if action, arg := googleCommand(j.prompt); action != "" {
 		if s.current.ID != "" {
@@ -204,7 +204,7 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 		return b.googleRequest(ctx, j, d, action, arg), nil
 	}
 	cmd, arg := bridgeCommand(j)
-	if d.recording() && s.current.ID == "" && (j.plain() || j.to == j.account) {
+	if d.recording() && s.current.ID == "" && (j.plain() || (j.to == j.account && j.voice == nil)) {
 		word, phrase := splitFirst(j.prompt)
 		if strings.EqualFold(word, "/recall") {
 			if d.pending != nil && d.pending.entry != nil {
@@ -216,7 +216,7 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 			return d.change(func(live *desk) result { return say(live.memory("/memory", phrase)) }), nil
 		}
 	}
-	if d.archive != nil && !d.recording() && j.to == j.account && j.prompt == "/memory on" {
+	if d.archive != nil && !d.recording() && j.to == j.account && j.voice == nil && j.prompt == "/memory on" {
 		return d.change(func(live *desk) result { return say(live.memory("/memory", "on")) }), nil
 	}
 	sharedCode := j.room > 0 && filepath.Base(d.workspace()) == os.Getenv("CRAB_RUN_WORKSPACE")
@@ -264,7 +264,7 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 	}
 	var in intent
 	// Message yourself has no file delivery or group workspace.
-	if !j.account.IsEmpty() && j.to == j.account && j.room == 0 && os.Getenv("CRAB_MODULE_CACHE") != "" {
+	if j.voice == nil && !j.account.IsEmpty() && j.to == j.account && j.room == 0 && os.Getenv("CRAB_MODULE_CACHE") != "" {
 		word, source := splitFirst(j.prompt)
 		if strings.EqualFold(word, "/run") {
 			return say(runJS(ctx, source)), nil

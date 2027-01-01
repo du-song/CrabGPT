@@ -2,7 +2,7 @@
 
 Ask questions, send voice notes, work with files and create images from WhatsApp. CrabGPT replies from your linked account. Its messages start with 🦀.
 
-**First time here?** Follow the [Linux setup guide](LINUX.md). On a Mac with CrabGPT installed, open `Start.command` and follow the linking instructions. Once connected, open **Message yourself** and send `/gpt hello`.
+**First time here?** Follow the [Linux setup guide](LINUX.md). On a Mac with CrabGPT installed, open `Start.command` and follow the linking instructions. Once connected, open **Message yourself** and send `/crab on`.
 
 This was made to use ChatGPT on a plane free WiFi (official ChatGPT for WhatsApp is EU only atm).  
 
@@ -10,8 +10,10 @@ This was made to use ChatGPT on a plane free WiFi (official ChatGPT for WhatsApp
 
 | Where | How to start | Best for |
 | --- | --- | --- |
-| **Message yourself** | Start each question with `/gpt`. CrabGPT ignores your other notes. | Quick text questions and follow-ups |
+| **Message yourself** | Send `/crab on` to ask directly. Send `/crab off` to stop replies. | Text questions, voice notes and follow-ups |
 | **Any WhatsApp group** | Send `/crab on` as a new message from the linked account. Everyone can then ask directly. | Voice notes, photos, files, reminders and project work |
+
+Message yourself starts with replies off. Send the on or off command as a new message. Start a note with `@` to skip CrabGPT while it’s on. Your setting survives restarts. Turning automatic replies off keeps your saved conversation.
 
 **Use one group per project.** For example, keep renovation plans in one group and travel bookings in another. Each has its own conversation and files. WhatsApp **Reply** points to an earlier message in the same conversation. Upload a file again if you need it in both groups.
 
@@ -41,6 +43,8 @@ Send a **voice note up to three minutes** instead of typing a question. CrabGPT 
 - **New members of an existing shared group** can ask for saved files and history from before they joined. Use a new group if you want a clean start.
 - **To stop replies**, send `/crab off` from the linked account. This ends shared work and reminders. Turning CrabGPT back on starts fresh for shared groups. Your solo conversation and reminders can resume when you’re alone. Earlier files and transcripts remain on the host.
 
+**Leaving or deleting a group** stops its chat sessions and jobs and pauses its reminders when CrabGPT receives the event. No farewell message is sent. History and files stay on the host. If you rejoin, send `/crab on` again. Clearing messages alone leaves the group active.
+
 ## Local conversation history
 
 Ask follow-ups in the same chat. With history enabled, CrabGPT remembers conversations across restarts and can look up older exchanges. If an exact detail matters, search for a distinctive phrase.
@@ -49,8 +53,8 @@ To reduce repeated processing, CrabGPT can reuse a private, in-memory session fo
 
 | Action | Group | Message yourself |
 | --- | --- | --- |
-| Find past mentions of Lisbon | `/recall Lisbon` | `/gpt /recall Lisbon` |
-| Clear this conversation | Linked owner sends `/reset` as a new message | `/gpt reset` |
+| Find past mentions of Lisbon | `/recall Lisbon` | `/recall Lisbon` |
+| Clear this conversation | Linked owner sends `/reset` as a new message | `/reset` |
 
 Reset clears CrabGPT’s transcript and summary. New exchanges continue to be saved. WhatsApp messages, saved files and reminders stay in place. With history off, recent context lasts up to five exchanges and expires after 30 minutes of inactivity or a restart.
 
@@ -116,7 +120,7 @@ Check progress with `/status`, read recent turns with `/history`, or interrupt t
 - The host transcribes voice notes locally and keeps the audio in memory only. Regular audio attachments are saved as files. With history enabled, voice transcripts are searchable like typed messages.
 - Relevant messages, transcripts, photos, document excerpts and prior context go to OpenAI using the linked account’s allowance. Public searches may share queries with search providers. Use public links without private information.
 - Tell participants when history is enabled. The host account can read saved conversations and files. CrabGPT starts with new messages and does not import your old WhatsApp chats.
-- For shorter, text-first replies, the linked owner can send “Airplane mode for 90 minutes” or “Airplane mode off” as a new message. This affects all connected chats. In Message yourself, add `/gpt` first. The host still needs internet access.
+- For shorter, text-first replies, the linked owner can send “Airplane mode for 90 minutes” or “Airplane mode off” as a new message. This affects all connected chats. The host still needs internet access.
 
 ## Applying a local update
 

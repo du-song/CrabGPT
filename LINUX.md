@@ -108,7 +108,7 @@ cat .state/setup-url
 ```
 
 4. Keep that setup URL private. On your computer run `ssh -N -L 127.0.0.1:17439:127.0.0.1:17439 user@n100` with the Linux host’s SSH address. Open the exact URL from Linux on your computer. Use WhatsApp’s Linked devices screen to scan the QR code. Close the tunnel once connected. Keep the setup port bound to loopback.
-5. Send `/gpt hello` in Message yourself. To activate any WhatsApp group, send `/crab on` there from the linked account. If you’re the only member, try “Bridge health” and “What’s running?”. Check the displayed zone before recreating reminders. Once satisfied, unlink the former Mac device on your phone.
+5. Send `/crab on` in Message yourself or a WhatsApp group from the linked account, then ask a question. Send `/crab off` to stop replies in that chat. If you’re the only member, try “Bridge health” and “What’s running?”. Check the displayed zone before recreating reminders. Once satisfied, unlink the former Mac device on your phone.
 6. For unattended operation run `loginctl enable-linger "$USER"` on Linux if allowed by its administrator. Verify after a reboot. Inspect logs with `journalctl --user -u crabgpt.service -n 50`. Use `systemctl --user restart crabgpt.service` after changing settings.
 
 For rollback, stop and disable the Linux service with `systemctl --user disable --now crabgpt.service` before starting the Mac again. Relink the Mac if you already removed it.

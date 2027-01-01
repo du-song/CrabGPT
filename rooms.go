@@ -91,15 +91,11 @@ func (m *mailbox) current(j job) bool {
 // interpret model output, transcriptions, forwarded text or captions as setup.
 func roomCommand(e *events.Message, phone, lid types.JID, now time.Time) string {
 	i := e.Info
-	if !i.IsGroup || i.Chat.Server != types.GroupServer || i.Chat.User == "" || !i.IsFromMe || !own(i.Sender, phone, lid) {
+	if !i.IsFromMe || !own(i.Sender, phone, lid) {
 		return ""
 	}
 	x := e.Message.GetExtendedTextMessage().GetContextInfo()
 	if x.GetStanzaID() != "" || x.GetQuotedMessage() != nil || x.GetIsForwarded() || x.GetForwardingScore() != 0 {
-		return ""
-	}
-	j, ok := route(e, phone, lid, i.Chat, now)
-	if !ok || !j.plain() {
 		return ""
 	}
 	raw := e.Message.GetConversation()
@@ -107,7 +103,11 @@ func roomCommand(e *events.Message, phone, lid types.JID, now time.Time) string 
 		raw = e.Message.GetExtendedTextMessage().GetText()
 	}
 	for _, mode := range []string{"on", "off"} {
-		if strings.EqualFold(strings.TrimSpace(raw), "/crab "+mode) && j.literal("/crab "+mode) {
+		if !strings.EqualFold(strings.TrimSpace(raw), "/crab "+mode) {
+			continue
+		}
+		j, ok := routeScoped(e, phone, lid, i.Chat, now, 0, true)
+		if ok && j.voice == nil && (!i.IsGroup || j.literal("/crab "+mode)) {
 			return mode
 		}
 	}
@@ -127,7 +127,8 @@ func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) err
 	if err != nil {
 		return err
 	}
-	if stamp < old.since || (mode == "off" && old.epoch == 0) || (expectedEpoch != 0 && old.epoch != expectedEpoch) {
+	self := j.account == j.to
+	if stamp < old.since || (!self && mode == "off" && old.epoch == 0) || (expectedEpoch != 0 && old.epoch != expectedEpoch) {
 		return nil
 	}
 	res, err := tx.Exec("INSERT OR IGNORE INTO inbox(account,dest,mid,status,ts) VALUES(?,?,?,'done',?)", a, d, j.id, now)
@@ -143,7 +144,17 @@ func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) err
 	}
 	state := roomState{mode: mode, epoch: seq, since: stamp}
 	var cancelIDs []int64
-	if old.epoch > 0 && old.mode == mode {
+	if self {
+		// Keep the private conversation and use a nonzero epoch to enable new notes.
+		epoch := seq
+		if mode == "off" {
+			epoch = 0
+		}
+		_, err = tx.Exec("INSERT OR REPLACE INTO rooms(account,dest,mode,epoch,since) VALUES(?,?,'private',?,?)", a, d, epoch, stamp)
+		if err != nil {
+			return err
+		}
+	} else if old.epoch > 0 && old.mode == mode {
 		state = old
 		if _, err = tx.Exec("UPDATE rooms SET since=? WHERE account=? AND dest=?", stamp, a, d); err != nil {
 			return err
@@ -152,47 +163,29 @@ func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) err
 		if _, err = tx.Exec("INSERT OR REPLACE INTO rooms(account,dest,mode,epoch,since) VALUES(?,?,?,?,?)", a, d, mode, seq, stamp); err != nil {
 			return err
 		}
-		// Old group traffic can never be retried into a new audience. Keep
-		// private deliveries paused behind their original solo-member check.
-		for _, q := range []string{
-			"UPDATE inbox SET status='done',body=NULL,display_name='' WHERE account=? AND dest=? AND room>0 AND status!='done'",
-			"DELETE FROM outgoing WHERE account=? AND dest=? AND room!=0",
-			"DELETE FROM reactions WHERE account=? AND dest=? AND room!=0",
-		} {
-			if _, err = tx.Exec(q, a, d); err != nil {
-				return err
-			}
-		}
-		rows, e := tx.Query("UPDATE work SET stage='cancelled',prompt='',finished=? WHERE account=? AND dest=? AND topic < -1 AND finished=0 RETURNING id", now, a, d)
-		if e != nil {
-			return e
-		}
-		for rows.Next() {
-			var id int64
-			if e = rows.Scan(&id); e != nil {
-				rows.Close()
-				return e
-			}
-			cancelIDs = append(cancelIDs, id)
-		}
-		if e = rows.Close(); e != nil {
-			return e
-		}
-		if e = rows.Err(); e != nil {
-			return e
+		// During a membership change, preserve private deliveries for solo mode.
+		cancelIDs, err = discardGroupWork(tx, a, d, now, false)
+		if err != nil {
+			return err
 		}
 	}
 	room := -state.epoch
 	var notice string
-	switch mode {
-	case "on":
+	switch {
+	case self && mode == "on":
+		room = 0
+		notice = "CrabGPT is on in Message Yourself. I’ll send text and voice transcripts to OpenAI to answer. With history on, I save conversations locally. Start a note with @ to skip me. Send /crab off to stop replies."
+	case self && mode == "off":
+		room = 0
+		notice = "CrabGPT is off in Message Yourself. Send /crab on to turn it back on."
+	case mode == "on":
 		notice = "CrabGPT is on for everyone here. I send messages and supported attachments to OpenAI to answer. Files are shared within this group and saved on the bridge host. I use WhatsApp display names to tell speakers apart. Everyone can manage this group’s reminders, preferences, model and jobs. Start a message with @ to skip me. The owner can type /crab off."
 		if os.Getenv("CRAB_TRANSCRIPTS") == "1" {
 			notice += " Messages, voice transcripts and replies are saved locally. Members can search this group’s history with /recall. Only the owner can clear it with /reset."
 		}
-	case "off":
+	case mode == "off":
 		notice = "CrabGPT is off for this group."
-	case "private":
+	case mode == "private":
 		room = 0
 		notice = "CrabGPT is on. You’re the only member, so solo tools are available. If someone joins, I’ll start a separate shared conversation."
 	default:
@@ -213,14 +206,7 @@ func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) err
 		}
 		m.cache.drop(deskPath(m.folder, prev))
 	}
-	for _, id := range cancelIDs {
-		if cancel := m.running[id]; cancel != nil {
-			cancel()
-		}
-		if cancel := m.automatic[id]; cancel != nil {
-			cancel()
-		}
-	}
+	m.cancelWork(cancelIDs)
 	signalQueue(m.wake)
 	return nil
 }
@@ -356,4 +342,88 @@ func (j job) replyContext() *waE2E.ContextInfo {
 	}
 	sender := j.sender.String()
 	return &waE2E.ContextInfo{StanzaID: &j.id, Participant: &sender, QuotedMessage: &waE2E.Message{Conversation: &j.excerpt}}
+}
+
+// A departure also retires solo deliveries. Never send an acknowledgement
+// into a deleted chat or retry a pending answer when someone rejoins.
+func discardGroupWork(tx *sql.Tx, account, dest string, now int64, includeSolo bool) ([]int64, error) {
+	for _, q := range []string{
+		"UPDATE inbox SET status='done',body=NULL,display_name='' WHERE account=? AND dest=? AND (? OR room>0) AND status!='done'",
+		"DELETE FROM outgoing WHERE account=? AND dest=? AND (? OR room!=0)",
+		"DELETE FROM reactions WHERE account=? AND dest=? AND (? OR room!=0)",
+	} {
+		if _, err := tx.Exec(q, account, dest, includeSolo); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := tx.Query("UPDATE work SET stage='cancelled',prompt='',finished=? WHERE account=? AND dest=? AND (? OR topic < -1) AND finished=0 RETURNING id", now, account, dest, includeSolo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err = rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// Caller holds m.mu and has committed the queue changes.
+func (m *mailbox) cancelWork(cancelIDs []int64) {
+	for _, id := range cancelIDs {
+		if cancel := m.running[id]; cancel != nil {
+			cancel()
+		}
+		if cancel := m.automatic[id]; cancel != nil {
+			cancel()
+		}
+	}
+}
+
+func (b *bridge) retireGroup(to types.JID, at time.Time, expectedEpoch int64) {
+	account := b.client.Store.GetJID().ToNonAD()
+	if account.IsEmpty() || to.Server != types.GroupServer || to.User == "" {
+		return
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	b.mail.problem(b.stopGroup(job{account: account, to: to}, at.Unix(), expectedEpoch))
+}
+
+func (b *bridge) stopGroup(j job, stamp, expectedEpoch int64) error {
+	m := b.mail
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tx, err := m.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	old, err := readRoom(tx, j.account, j.to)
+	if err != nil || old.epoch == 0 || stamp < old.since || (expectedEpoch != 0 && old.epoch != expectedEpoch) {
+		return err
+	}
+	a, d := j.account.String(), j.to.String()
+	if _, err = tx.Exec("UPDATE rooms SET mode='off',epoch=0,since=? WHERE account=? AND dest=?", stamp, a, d); err != nil {
+		return err
+	}
+	ids, err := discardGroupWork(tx, a, d, time.Now().Unix(), true)
+	if err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	m.cancelWork(ids)
+	m.cache.drop(deskPath(m.folder, j))
+	if old.mode == "on" {
+		j.room = old.epoch
+		m.cache.drop(deskPath(m.folder, j))
+	}
+	return b.tasks.pauseGroup(a, d)
 }

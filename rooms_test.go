@@ -80,7 +80,7 @@ func TestCrabOwnerAndRouting(t *testing.T) {
 	f := newRoomFixture(t)
 	f.send(f.guest, "/crab on")
 	f.send(f.owner, "ordinary group message")
-	f.send(f.owner, "/gpt /crab on")
+	f.send(f.owner, "prefix /crab on")
 	f.send(f.owner, "@person /crab on")
 	txt := "/crab on"
 	for _, what := range []string{"foreign", "forged", "stale", "quoted", "forwarded", "photo", "edit", "other destination", "direct"} {
@@ -712,4 +712,133 @@ func TestGroupDisplayNameLive(t *testing.T) {
 	if err != nil || !strings.Contains(r.text, name) || strings.Contains(r.text, j.speaker()) || strings.Contains(r.text, f.guest.User) {
 		t.Fatalf("unexpected display name response %q, %v", r.text, err)
 	}
+}
+
+func TestGroupDeparture(t *testing.T) {
+	for _, kind := range []string{"leave", "removed", "deleted", "delete chat"} {
+		t.Run(kind, func(t *testing.T) {
+			f, _ := cacheFixture(t)
+			shared := kind == "leave" || kind == "deleted"
+			if !shared {
+				f.activateSolo(t)
+			}
+			f.send(f.owner, "question")
+			j := f.get(t)
+			j.topic = -j.room - 1
+			d := f.mail.openDesk(j)
+			insertTurns(t, d.archive, 2, "saved")
+			if _, err := query(t.Context(), nil, "test", nil, requestOptions{cache: f.mail.cache, cacheKey: d.path, question: "test"}); err != nil {
+				t.Fatal(err)
+			}
+			worker := f.mail.cache.idle[d.path]
+			if worker == nil {
+				t.Fatal("missing worker")
+			}
+			other := &chatWorker{}
+			f.mail.cache.put("other", other, f.mail.cache.revision)
+			s, err := newScheduler(filepath.Join(t.TempDir(), "test.json"), f.bridge)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.tasks = s
+			task := scheduledTask{ID: 1, Account: j.account.String(), Group: j.to.String(), Room: j.room, Pending: "old"}
+			if err = s.save(task, false); err != nil {
+				t.Fatal(err)
+			}
+			unrelated := task
+			unrelated.ID, unrelated.Group = 2, "1000@g.us"
+			if err = s.save(unrelated, false); err != nil {
+				t.Fatal(err)
+			}
+			reminder, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s.active[1] = &taskRun{cancel: cancel}
+			started := make(chan struct{})
+			pool := automaticPool{m: f.mail, done: make(chan *automaticJob, 4), run: func(ctx context.Context, _ job, _ *desk, _ bool) (result, error) {
+				close(started)
+				<-ctx.Done()
+				return say("late reply"), nil
+			}}
+			if err = pool.enqueue(t.Context(), j, d, false); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("worker never started")
+			}
+			f.mail.submit(j, "", "background job")
+			f.send(f.owner, "queued note")
+			now := time.Now()
+			f.unknown = true
+			switch kind {
+			case "leave":
+				f.handle(&events.GroupInfo{JID: f.room, Timestamp: now, Leave: []types.JID{f.owner}})
+			case "removed":
+				f.handle(&events.GroupInfo{JID: f.room, Timestamp: now, Leave: []types.JID{f.lid}})
+			case "deleted":
+				f.handle(&events.GroupInfo{JID: f.room, Timestamp: now, Delete: &types.GroupDelete{Deleted: true}})
+			case "delete chat":
+				f.handle(&events.DeleteChat{JID: f.room, Timestamp: now})
+			}
+			takeAutomatic(t, &pool)
+			f.checkMode(t, "off")
+			if err = f.mail.deliver(j, say("late"), 0); !errors.Is(err, context.Canceled) {
+				t.Fatal("late response survived departure", err)
+			}
+			f.mail.reaction(j, "late")
+			if strings.HasPrefix(f.mail.submit(j, "", "late"), "Queued") {
+				t.Fatal("late work survived departure")
+			}
+			if worker.cmd.ProcessState == nil || f.mail.cache.idle["other"] != other || f.mail.cache.idle[d.path] != nil {
+				t.Fatal("incorrect process cleanup")
+			}
+			if reminder.Err() == nil || len(s.active) > 0 {
+				t.Fatal("reminder still running")
+			}
+			restored, err := newScheduler(s.path, f.bridge)
+			if err != nil || len(restored.book.Tasks) != 2 || !restored.book.Tasks[0].Paused || restored.book.Tasks[0].Pending != "" || restored.book.Tasks[1].Paused {
+				t.Fatal("incorrect saved reminders", err)
+			}
+			if f.mail.count("work", "finished=0") != 0 || f.mail.count("inbox", "status!='done' OR body IS NOT NULL") != 0 || f.mail.count("outgoing", "1=1") != 0 || f.mail.count("reactions", "1=1") != 0 {
+				t.Fatal("departure left queued traffic")
+			}
+			if f.mail.count("transcript", "1=1") != 2 {
+				t.Fatal("departure erased history")
+			}
+			f.unknown = false
+			f.send(f.owner, "ignore me")
+			if f.mail.count("inbox", "status='queued'") != 0 {
+				t.Fatal("auto-enabled after departure")
+			}
+			f.send(f.owner, "/crab on")
+			if shared {
+				if f.checkMode(t, "on").epoch == j.room {
+					t.Fatal("reused shared activation")
+				}
+			} else {
+				f.checkMode(t, "private")
+			}
+		})
+	}
+}
+
+func TestGroupDepartureGuards(t *testing.T) {
+	f := newRoomFixture(t)
+	f.send(f.owner, "/crab on")
+	now := time.Now()
+	f.handle(&events.ClearChat{JID: f.room, Timestamp: now})
+	f.handle(&events.DeleteChat{JID: f.room, Timestamp: now.Add(-time.Hour), FromFullSync: true})
+	f.handle(&events.DeleteChat{JID: f.room, FromFullSync: true})
+	f.handle(&events.DeleteChat{JID: f.owner, Timestamp: now})
+	f.handle(&events.GroupInfo{JID: f.room, Leave: []types.JID{f.lid}, Timestamp: now.Add(-time.Minute)})
+	f.handle(&events.GroupInfo{JID: f.room, Leave: []types.JID{f.guest}, Timestamp: now})
+	f.checkMode(t, "on")
+	lookupErr := errors.New("temporary failure")
+	f.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) { return nil, lookupErr }
+	f.send(f.owner, "unavailable")
+	f.checkMode(t, "on")
+	lookupErr = fmt.Errorf("lookup: %w", whatsmeow.ErrNotInGroup)
+	f.send(f.owner, "removed")
+	f.checkMode(t, "off")
 }
