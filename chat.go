@@ -49,7 +49,6 @@ func routeScoped(m *events.Message, phone, lid, group types.JID, now time.Time, 
 		return j, false
 	}
 	j.id = i.ID
-	j.reply = replyReference(m.Message, i.Chat.String())
 	j.account = phone.ToNonAD()
 	j.to = j.account
 	if i.IsGroup {
@@ -57,8 +56,12 @@ func routeScoped(m *events.Message, phone, lid, group types.JID, now time.Time, 
 			return j, false
 		}
 		j.to = group
-	} else if !selfOn || !own(i.Chat, phone, lid) {
-		return j, false
+		j.reply = replyReference(m.Message, group.String())
+	} else {
+		if !selfOn || !own(i.Chat, phone, lid) {
+			return j, false
+		}
+		j.reply = replyReference(m.Message, j.account.String(), lid.ToNonAD().String())
 	}
 	if d := i.DeviceSentMeta; d != nil && d.DestinationJID != "" {
 		dest, err := types.ParseJID(d.DestinationJID)
@@ -73,7 +76,7 @@ func routeScoped(m *events.Message, phone, lid, group types.JID, now time.Time, 
 	}
 	if doc := m.Message.GetDocumentMessage(); doc != nil {
 		caption := strings.TrimSpace(doc.GetCaption())
-		if !i.IsGroup || doc.GetContextInfo().GetIsForwarded() || isBridgeReply(caption) {
+		if doc.GetContextInfo().GetIsForwarded() || doc.GetContextInfo().GetForwardingScore() > 0 || isBridgeReply(caption) {
 			return j, false
 		}
 		j.document = doc
@@ -85,7 +88,7 @@ func routeScoped(m *events.Message, phone, lid, group types.JID, now time.Time, 
 	}
 	if img := m.Message.GetImageMessage(); img != nil {
 		caption := strings.TrimSpace(img.GetCaption())
-		if !i.IsGroup || !allowedPhoto(img) || isBridgeReply(caption) {
+		if !allowedPhoto(img) || img.GetContextInfo().GetForwardingScore() > 0 || isBridgeReply(caption) {
 			return j, false
 		}
 		j.photo = img
@@ -97,7 +100,7 @@ func routeScoped(m *events.Message, phone, lid, group types.JID, now time.Time, 
 	}
 	audio := m.Message.GetAudioMessage()
 	if audio != nil {
-		if (!i.IsGroup && !audio.GetPTT()) || audio.GetViewOnce() || audio.GetContextInfo().GetIsForwarded() || audio.GetContextInfo().GetForwardingScore() > 0 {
+		if audio.GetViewOnce() || audio.GetContextInfo().GetIsForwarded() || audio.GetContextInfo().GetForwardingScore() > 0 {
 			return j, false
 		}
 		if audio.GetPTT() {
@@ -109,7 +112,7 @@ func routeScoped(m *events.Message, phone, lid, group types.JID, now time.Time, 
 		return j, true
 	}
 	if video := m.Message.GetVideoMessage(); video != nil {
-		if !i.IsGroup || video.GetViewOnce() || video.GetContextInfo().GetIsForwarded() || isBridgeReply(video.GetCaption()) {
+		if video.GetViewOnce() || video.GetContextInfo().GetForwardingScore() > 0 || video.GetContextInfo().GetIsForwarded() || isBridgeReply(video.GetCaption()) {
 			return j, false
 		}
 		j.video = video
@@ -128,6 +131,9 @@ func routeScoped(m *events.Message, phone, lid, group types.JID, now time.Time, 
 		return j, false
 	}
 	j.reset = s == "/reset"
+	if c := ext.GetContextInfo(); j.selfChat() && j.reply == nil && (c.GetStanzaID() != "" || c.GetQuotedMessage() != nil) {
+		return job{}, false
+	}
 	if room > 0 {
 		word, _ := splitFirst(s)
 		if strings.EqualFold(word, "/crab") || strings.HasPrefix(s, "@") {
@@ -179,7 +185,7 @@ func replayMessage(j job, msg *waE2E.Message) (job, bool) {
 		e.Info.IsFromMe = j.sender == j.account
 	}
 	// Self notes passed the activation check before they entered the inbox.
-	return routeScoped(e, j.account, types.EmptyJID, j.to, now, j.room, j.to == j.account)
+	return routeScoped(e, j.account, types.EmptyJID, j.to, now, j.room, j.selfChat())
 }
 
 type turn struct{ Question, Answer string }

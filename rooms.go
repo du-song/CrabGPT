@@ -68,6 +68,9 @@ func readRoom(db roomReader, account, to types.JID) (roomState, error) {
 	return s, err
 }
 func (s roomState) accepts(j job) bool {
+	if j.selfChat() {
+		return s.epoch > 0 && ((s.mode == "private" && j.room == 0) || (s.mode == "off" && j.room == -s.epoch))
+	}
 	if j.room == 0 {
 		return s.mode == "private"
 	}
@@ -77,11 +80,11 @@ func (s roomState) accepts(j job) bool {
 	return s.mode == "on" && j.room == s.epoch
 }
 func (m *mailbox) current(j job) bool {
-	if j.to.Server != types.GroupServer {
-		return j.room == 0
+	if !j.chatTarget() && !(j.selfChat() && j.room < 0) {
+		return false
 	}
 	if m == nil {
-		return j.room == 0
+		return j.room == 0 && !j.selfChat()
 	}
 	s, err := readRoom(m.db, j.account, j.to)
 	return err == nil && s.accepts(j)
@@ -107,7 +110,7 @@ func roomCommand(e *events.Message, phone, lid types.JID, now time.Time) string 
 			continue
 		}
 		j, ok := routeScoped(e, phone, lid, i.Chat, now, 0, true)
-		if ok && j.voice == nil && (!i.IsGroup || j.literal("/crab "+mode)) {
+		if ok && j.literal("/crab "+mode) {
 			return mode
 		}
 	}
@@ -127,7 +130,10 @@ func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) err
 	if err != nil {
 		return err
 	}
-	self := j.account == j.to
+	self := j.selfChat()
+	if self && mode == "on" {
+		mode = "private"
+	}
 	if stamp < old.since || (!self && mode == "off" && old.epoch == 0) || (expectedEpoch != 0 && old.epoch != expectedEpoch) {
 		return nil
 	}
@@ -144,17 +150,7 @@ func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) err
 	}
 	state := roomState{mode: mode, epoch: seq, since: stamp}
 	var cancelIDs []int64
-	if self {
-		// Keep the private conversation and use a nonzero epoch to enable new notes.
-		epoch := seq
-		if mode == "off" {
-			epoch = 0
-		}
-		_, err = tx.Exec("INSERT OR REPLACE INTO rooms(account,dest,mode,epoch,since) VALUES(?,?,'private',?,?)", a, d, epoch, stamp)
-		if err != nil {
-			return err
-		}
-	} else if old.epoch > 0 && old.mode == mode {
+	if old.epoch > 0 && old.mode == mode {
 		state = old
 		if _, err = tx.Exec("UPDATE rooms SET since=? WHERE account=? AND dest=?", stamp, a, d); err != nil {
 			return err
@@ -164,7 +160,7 @@ func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) err
 			return err
 		}
 		// During a membership change, preserve private deliveries for solo mode.
-		cancelIDs, err = discardGroupWork(tx, a, d, now, false)
+		cancelIDs, err = discardGroupWork(tx, a, d, now, self && mode == "off")
 		if err != nil {
 			return err
 		}
@@ -172,11 +168,10 @@ func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) err
 	room := -state.epoch
 	var notice string
 	switch {
-	case self && mode == "on":
+	case self && mode == "private":
 		room = 0
-		notice = "CrabGPT is on in Message Yourself. I’ll send text and voice transcripts to OpenAI to answer. With history on, I save conversations locally. Start a note with @ to skip me. Send /crab off to stop replies."
+		notice = "CrabGPT is on in Message Yourself. You can use files, reminders, Google accounts and coding sessions here. I send relevant messages, voice transcripts and file content to OpenAI. With history on, I save conversations locally. Start a note with @ to skip me. Send /crab off to stop replies."
 	case self && mode == "off":
-		room = 0
 		notice = "CrabGPT is off in Message Yourself. Send /crab on to turn it back on."
 	case mode == "on":
 		notice = "CrabGPT is on for everyone here. I send messages and supported attachments to OpenAI to answer. Files are shared within this group and saved on the bridge host. I use WhatsApp display names to tell speakers apart. Everyone can manage this group’s reminders, preferences, model and jobs. Start a message with @ to skip me. The owner can type /crab off."

@@ -49,13 +49,13 @@ func (m *mailbox) submit(j job, model, prompt string) string {
 	if j.room > 0 {
 		j.topic = -j.room - 1
 	}
-	if j.to.Server != types.GroupServer || strings.TrimSpace(prompt) == "" || len(prompt) > 16000 {
+	if !j.chatTarget() || strings.TrimSpace(prompt) == "" || len(prompt) > 16000 {
 		return "Give me a standalone background request under 16 KB."
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.current(j) {
-		return "Group unavailable."
+		return "Chat unavailable."
 	}
 	r, err := m.db.Exec("INSERT INTO work(account,dest,topic,model,mid,prompt,stage,ts) VALUES(?,?,?,?,?,?,'queued',?)", j.account.String(), j.to.String(), j.topic, model, j.id, prompt, time.Now().Unix())
 	if err != nil {
@@ -220,7 +220,7 @@ func (b *bridge) workLoop(ctx context.Context) {
 		if !b.client.IsConnected() || !b.client.IsLoggedIn() {
 			continue
 		}
-		for _, owner := range b.activeGroups(true) {
+		for _, owner := range b.activeChats(true) {
 			b.mail.startWork(ctx, owner, b.runWork)
 		}
 	}

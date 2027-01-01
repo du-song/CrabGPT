@@ -12,7 +12,6 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
-	"go.mau.fi/whatsmeow/types"
 )
 
 const maxPhotoBytes = 16 << 20
@@ -99,7 +98,7 @@ func (b *bridge) uploadPhoto(ctx context.Context, j job, data []byte) (*waE2E.Im
 	if err != nil {
 		return nil, err
 	}
-	if j.to.Server != types.GroupServer || !b.allowed(ctx, j) {
+	if !j.chatTarget() || !b.allowed(ctx, j) {
 		return nil, errors.New("group unavailable")
 	}
 	upload, err := b.client.Upload(ctx, payload, whatsmeow.MediaImage)

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -15,13 +16,13 @@ import (
 // Never import text, captions, URLs or media keys from a WhatsApp quote.
 var replyID = regexp.MustCompile("^[A-Za-z0-9._:-]{1,128}$")
 
-func replyReference(msg *waE2E.Message, chat string) *waE2E.ContextInfo {
+func replyReference(msg *waE2E.Message, chats ...string) *waE2E.ContextInfo {
 	for _, c := range []*waE2E.ContextInfo{
 		msg.GetExtendedTextMessage().GetContextInfo(), msg.GetAudioMessage().GetContextInfo(),
 		msg.GetDocumentMessage().GetContextInfo(), msg.GetImageMessage().GetContextInfo(), msg.GetVideoMessage().GetContextInfo(),
 	} {
 		id := c.GetStanzaID()
-		if !replyID.MatchString(id) || c.GetRemoteJID() != "" && c.GetRemoteJID() != chat {
+		if !replyID.MatchString(id) || c.GetRemoteJID() != "" && !slices.Contains(chats, c.GetRemoteJID()) {
 			continue
 		}
 		ref := &waE2E.ContextInfo{StanzaID: &id}
@@ -80,7 +81,7 @@ func (d *desk) resolveReply(ctx context.Context, j *job) (*savedFile, error) {
 		t.Question = label + t.Question
 		d.history = append(d.history, fitTurn(t, 3000))
 	}
-	if j.room <= 0 || j.photo != nil || j.document != nil {
+	if (j.room <= 0 && !j.selfChat()) || j.photo != nil || j.document != nil {
 		return nil, nil
 	}
 	q := j.reply.GetQuotedMessage()
@@ -127,7 +128,7 @@ func (d *desk) resolveReply(ctx context.Context, j *job) (*savedFile, error) {
 var thisPDF = regexp.MustCompile(`(?i)(\bthis\s+pdf\b|这(?:一)?[个份张本]?\s*(?:的)?\s*pdf|這(?:一)?[個份張本]?\s*(?:的)?\s*pdf)`)
 
 func (d *desk) onlyPDF(j job) *savedFile {
-	if j.room <= 0 || j.reply.GetQuotedMessage() != nil || strings.HasPrefix(j.prompt, "/") || !thisPDF.MatchString(j.prompt) {
+	if (j.room <= 0 && !j.selfChat()) || j.reply.GetQuotedMessage() != nil || strings.HasPrefix(j.prompt, "/") || !thisPDF.MatchString(j.prompt) {
 		return nil
 	}
 	all, err := d.catalog()

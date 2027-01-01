@@ -342,7 +342,17 @@ echo '{"type":"turn.completed"}'
 }
 
 func TestStandaloneToolsInSelectedSession(t *testing.T) {
-	j := job{to: types.NewJID("999", types.GroupServer), account: types.NewJID("123", types.DefaultUserServer)}
+	testStandaloneTools(t, localChat())
+}
+
+func TestSelfStandaloneTools(t *testing.T) {
+	j := localChat()
+	j.to = j.account
+	testStandaloneTools(t, j)
+}
+
+func testStandaloneTools(t *testing.T, j job) {
+	t.Helper()
 	d := loadDesk(t.TempDir(), j)
 	b := &bridge{mail: testMail(t, t.TempDir())}
 	s := &sessions{current: thread{ID: "connected"}, recipient: j}

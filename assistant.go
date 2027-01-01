@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"go.mau.fi/whatsmeow/types"
 )
 
 const featureHelp = `In ordinary chat, just ask
@@ -17,7 +15,7 @@ Slow requests run automatically while you chat.
 “Airplane mode for 4 hours” · “Airplane mode off”
 “What’s running?” · “Show jobs” · “Cancel job 2”
 “Bridge health” · “Check bridge update”
-Solo groups · /gmail · /cal tomorrow · /email recipient | Subject | Message
+Message Yourself or solo groups · /gmail · /cal tomorrow · /email recipient | Subject | Message
 “Search my files for Lisbon” · “Chart fares.csv”
 “Make an Excel travel budget”
 “Show my files” or “Send me file #2”
@@ -60,7 +58,7 @@ func formatRules(kind string) string {
 var formats = map[string]string{"/doc": "docx", "/docx": "docx", "/sheet": "xlsx", "/xlsx": "xlsx", "/pdf": "pdf", "/csv": "csv", "/txt": "txt", "/md": "md"}
 
 func bridgeCommand(j job) (string, string) {
-	if j.to.Server != types.GroupServer || j.voice != nil {
+	if !j.chatTarget() || j.voice != nil {
 		return "", ""
 	}
 	cmd, arg := splitFirst(j.prompt)
@@ -161,7 +159,7 @@ func (b *bridge) receive(ctx context.Context, j *job, d *desk) (*savedFile, []by
 		return nil, nil, msg
 	}
 	if !b.allowed(ctx, *j) {
-		return nil, nil, "Group unavailable."
+		return nil, nil, "Chat unavailable."
 	}
 	if j.voice != nil {
 		if err := b.mail.echoVoice(ctx, j); err != nil && ctx.Err() == nil {
@@ -204,7 +202,7 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 		return b.googleRequest(ctx, j, d, action, arg), nil
 	}
 	cmd, arg := bridgeCommand(j)
-	if d.recording() && s.current.ID == "" && (j.plain() || (j.to == j.account && j.voice == nil)) {
+	if d.recording() && s.current.ID == "" && j.plain() {
 		word, phrase := splitFirst(j.prompt)
 		if strings.EqualFold(word, "/recall") {
 			if d.pending != nil && d.pending.entry != nil {
@@ -212,12 +210,6 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 			}
 			return d.archive.recall(ctx, phrase), nil
 		}
-		if j.to == j.account && strings.EqualFold(word, "/memory") {
-			return d.change(func(live *desk) result { return say(live.memory("/memory", phrase)) }), nil
-		}
-	}
-	if d.archive != nil && !d.recording() && j.to == j.account && j.voice == nil && j.prompt == "/memory on" {
-		return d.change(func(live *desk) result { return say(live.memory("/memory", "on")) }), nil
 	}
 	sharedCode := j.room > 0 && filepath.Base(d.workspace()) == os.Getenv("CRAB_RUN_WORKSPACE")
 	permitted := func(action string) bool {
@@ -229,7 +221,7 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 	if j.reset && cmd == "" {
 		return d.change(func(live *desk) result { return say(live.memory("/reset", "")) }), nil
 	}
-	if s.current.ID != "" && j.document == nil && j.photo == nil && j.voice == nil && j.to.Server == types.GroupServer {
+	if s.current.ID != "" && j.document == nil && j.photo == nil && j.voice == nil && j.chatTarget() {
 		switch strings.ToLower(strings.TrimRight(j.prompt, ".!")) {
 		case "back to ordinary chat", "back to normal chat", "leave coding mode", "switch to ordinary chat":
 			j.prompt = "/chat"
@@ -263,19 +255,7 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 		}
 	}
 	var in intent
-	// Message yourself has no file delivery or group workspace.
-	if j.voice == nil && !j.account.IsEmpty() && j.to == j.account && j.room == 0 && os.Getenv("CRAB_MODULE_CACHE") != "" {
-		word, source := splitFirst(j.prompt)
-		if strings.EqualFold(word, "/run") {
-			return say(runJS(ctx, source)), nil
-		}
-		if !strings.HasPrefix(word, "/") {
-			if action, err := plan(ctx, d, j); err == nil && action.Action == "run" {
-				return say(runJS(ctx, action.Argument)), nil
-			}
-		}
-	}
-	ordinary := s.current.ID == "" && j.to.Server == types.GroupServer
+	ordinary := s.current.ID == "" && j.chatTarget()
 	if ordinary && !strings.HasPrefix(j.prompt, "/") {
 		var err error
 		in, err = plan(ctx, d, j)
@@ -458,7 +438,7 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 			b.mail.reaction(j, "🎨")
 		}
 	}
-	opt := requestOptions{speaker: j.speakerInfo(), model: d.prefs.Model, generate: j.to.Server == types.GroupServer && len(photo) == 0}
+	opt := requestOptions{speaker: j.speakerInfo(), model: d.prefs.Model, generate: j.chatTarget() && len(photo) == 0}
 	history := d.history
 	prompt := j.prompt
 	if in.Action == "search" {
@@ -467,7 +447,7 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 	if in.Action == "image" {
 		prompt = "/image " + j.prompt
 	}
-	standalone := s.current.ID != "" && j.to.Server == types.GroupServer
+	standalone := s.current.ID != "" && j.chatTarget()
 	if standalone {
 		history = nil
 	} else {
@@ -484,7 +464,7 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 		}
 		opt.document = d.document
 	}
-	if cmd == "" && j.to.Server == types.GroupServer && j.photo == nil && parseWeb(j.prompt).mode == "" {
+	if cmd == "" && j.chatTarget() && j.photo == nil && parseWeb(j.prompt).mode == "" {
 		opt.document = d.document
 	}
 	if opt.document != "" && cmd != "/image" {
@@ -494,7 +474,7 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 		opt.notes = nil
 	}
 	if d.recording() && d.pending != nil && d.pending.entry != nil && !standalone && cmd == "" &&
-		(in.Action == "chat" || j.to == j.account) && j.reply == nil && !strings.HasPrefix(prompt, "/") &&
+		in.Action == "chat" && j.reply == nil && !strings.HasPrefix(prompt, "/") &&
 		!strings.Contains(prompt, "://") && (d.pending.entry.kind == "text" || d.pending.entry.kind == "voice") {
 		opt.cache, opt.cacheKey, opt.question = d.cache, d.path, d.pending.entry.Question
 	}

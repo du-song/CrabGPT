@@ -108,7 +108,7 @@ cat .state/setup-url
 ```
 
 4. Keep that setup URL private. On your computer run `ssh -N -L 127.0.0.1:17439:127.0.0.1:17439 user@n100` with the Linux host’s SSH address. Open the exact URL from Linux on your computer. Use WhatsApp’s Linked devices screen to scan the QR code. Close the tunnel once connected. Keep the setup port bound to loopback.
-5. Send `/crab on` in Message yourself or a WhatsApp group from the linked account, then ask a question. Send `/crab off` to stop replies in that chat. If you’re the only member, try “Bridge health” and “What’s running?”. Check the displayed zone before recreating reminders. Once satisfied, unlink the former Mac device on your phone.
+5. Send `/crab on` in Message yourself or a WhatsApp group from the linked account, then ask a question. Send `/crab off` to stop replies in that chat. In Message yourself or a one-person group, try “Bridge health” and “What’s running?”. Check the displayed zone before recreating reminders. Once satisfied, unlink the former Mac device on your phone.
 6. For unattended operation run `loginctl enable-linger "$USER"` on Linux if allowed by its administrator. Verify after a reboot. Inspect logs with `journalctl --user -u crabgpt.service -n 50`. Use `systemctl --user restart crabgpt.service` after changing settings.
 
 For rollback, stop and disable the Linux service with `systemctl --user disable --now crabgpt.service` before starting the Mac again. Relink the Mac if you already removed it.
@@ -117,7 +117,7 @@ For rollback, stop and disable the Linux service with `systemctl --user disable 
 
 Connect Gmail and Google Calendar for each account in the Codex account used by the service. A Gmail connection alone does not grant Calendar access. Use the signed-in Codex app server on the same machine as CrabGPT.
 
-After linking WhatsApp and activating a group, create `.state/google.json` with mode `600`. Set `Owner` to the linked account identifier stored in the local mailbox. You can check it privately on the host with `sqlite3 -readonly .state/mailbox.db 'SELECT DISTINCT account FROM rooms;'`. Keep this file private and outside Git. Use your own email addresses and omit unused accounts.
+After linking WhatsApp and activating Message yourself or a one-person group, create `.state/google.json` with mode `600`. Set `Owner` to the linked account identifier stored in the local mailbox. You can check it privately on the host with `sqlite3 -readonly .state/mailbox.db 'SELECT DISTINCT account FROM rooms;'`. Keep this file private and outside Git. Use your own email addresses and omit unused accounts.
 
 ```json
 {
@@ -131,4 +131,4 @@ After linking WhatsApp and activating a group, create `.state/google.json` with 
 }
 ```
 
-Restart the service and send `/google` in an activated group where you’re the sole member. Try `/gmail` and `/cal tomorrow`. CrabGPT checks available connections when you ask. If you add a missing connection for a configured address, retry the command. Removing the configuration file and restarting disables Google access.
+Restart the service and send `/google` in Message yourself or a one-person group with CrabGPT enabled. Try `/gmail` and `/cal tomorrow`. CrabGPT checks available connections when you ask. If you add a missing connection for a configured address, retry the command. Removing the configuration file and restarting disables Google access.

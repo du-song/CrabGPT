@@ -84,7 +84,7 @@ func TestSessionControls(t *testing.T) {
 			t.Fatalf("unexpected %q for %s", answer, prompt)
 		}
 	}
-	j.to = j.account
+	j.to = types.NewJID("222", types.DefaultUserServer)
 	run("/sessions", "", false)
 	j.to = types.NewJID("222", types.GroupServer)
 	j.voice = &waE2E.AudioMessage{}
@@ -97,6 +97,12 @@ func TestSessionControls(t *testing.T) {
 	}
 	run("/sessions", "1. project", true)
 	original := j.to
+	j.to = j.account
+	run("/use 1", "/sessions", true)
+	run("/sessions", "1. project", true)
+	j.to = original
+	run("/use 1", "/sessions", true)
+	run("/sessions", "1. project", true)
 	j.to = types.NewJID("333", types.GroupServer)
 	run("/use 1", "/sessions", true)
 	j.to = original

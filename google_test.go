@@ -64,6 +64,11 @@ func newGoogleMock(t *testing.T) *googleMock {
 func (m *googleMock) askGoogle(t *testing.T, text string) string {
 	t.Helper()
 	m.send(m.owner, text)
+	return m.googleReply(t)
+}
+
+func (m *googleMock) googleReply(t *testing.T) string {
+	t.Helper()
 	j := m.get(t)
 	d := m.mail.openDesk(j)
 	d.pending = &changes{}
@@ -303,5 +308,40 @@ func TestGoogleNaturalLanguageLive(t *testing.T) {
 	}
 	if text := m.askGoogle(t, "Email teagan@example.org to say I will be 5 minutes late for lunch."); !strings.Contains(text, "/send ") || !strings.Contains(text, "teagan@example.org") || len(m.calls) != 2 {
 		t.Fatal("missing preview", text)
+	}
+}
+
+func TestSelfGoogle(t *testing.T) {
+	m := newGoogleMock(t)
+	send := func(text string) { m.handle(selfNote(m.roomFixture, text)) }
+	ask := func(text string) string { t.Helper(); send(text); return m.googleReply(t) }
+	send("/crab on")
+	if got := ask("/gmail"); !strings.Contains(got, "Private snippet") || m.profile != "one@example.com" {
+		t.Fatal(got)
+	}
+	if got := m.askGoogle(t, "/gmail 1"); !strings.Contains(got, "List messages") {
+		t.Fatal("group read self chat results", got)
+	}
+	if got := ask("/cal @alt tomorrow"); !strings.Contains(got, "Dentist") || m.profile != "two@example.com" {
+		t.Fatal(got)
+	}
+	cmd := confirmCommand(t, ask("/email @work ada@example.org | Test | Hello"))
+	m.askGoogle(t, cmd)
+	quoted := selfNote(m.roomFixture, "")
+	quoted.Message = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: &cmd, ContextInfo: &waE2E.ContextInfo{QuotedMessage: &waE2E.Message{}}}}
+	m.handle(quoted)
+	if len(m.calls) != 2 || m.mail.count("inbox", "status='queued'") != 0 {
+		t.Fatal("unexpected confirmation")
+	}
+	if got := ask(cmd); !strings.HasPrefix(got, "Sent to") || m.profile != "job@example.com" {
+		t.Fatal(got)
+	}
+	ask(cmd)
+	cmd = confirmCommand(t, ask("/email ada@example.org | Test | No"))
+	send("/crab off")
+	send("/crab on")
+	ask(cmd)
+	if len(m.calls) != 3 || m.calls[2] != "gmail.send_email" {
+		t.Fatal(m.calls)
 	}
 }

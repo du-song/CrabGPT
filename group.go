@@ -13,6 +13,16 @@ func own(j, phone, lid types.JID) bool {
 	return j.User != "" && (j.ToNonAD() == phone.ToNonAD() || j.ToNonAD() == lid.ToNonAD())
 }
 
+// Self messages are normalized to the linked phone JID at ingress. Never
+// treat a different one-to-one conversation as a private assistant chat.
+func (j job) selfChat() bool {
+	return j.account.User != "" && j.account.Server == types.DefaultUserServer && j.to == j.account
+}
+
+func (j job) chatTarget() bool {
+	return j.to.Server == types.GroupServer && j.to.User != "" || j.room == 0 && j.selfChat()
+}
+
 func privateGroup(g *types.GroupInfo, target, phone, lid types.JID) bool {
 	if g == nil || g.JID != target || target.Server != types.GroupServer || target.User == "" ||
 		g.IsParent || !g.LinkedParentJID.IsEmpty() || g.Suspended || g.ParticipantCount > 1 || len(g.Participants) != 1 {
@@ -88,11 +98,12 @@ func (b *bridge) allowed(ctx context.Context, j job) bool {
 	if !b.mail.current(j) {
 		return false
 	}
-	if j.room != 0 {
-		return j.to.Server == types.GroupServer && j.to.User != ""
-	}
-	if j.to == j.account {
+	if j.selfChat() {
+		// current checked the activation or its one off acknowledgement.
 		return true
+	}
+	if j.room != 0 {
+		return j.chatTarget()
 	}
 	state, err := readRoom(b.mail.db, j.account, j.to)
 	return err == nil && state.epoch > 0 && j.to.Server == types.GroupServer &&

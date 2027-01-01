@@ -14,7 +14,6 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
-	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -466,7 +465,7 @@ func (s *sessions) startTask(ctx context.Context, j job, p params, label string)
 }
 
 func (s *sessions) handle(ctx context.Context, j job, photo []byte) (string, bool) {
-	if j.to.Server != types.GroupServer || j.to.IsEmpty() || j.account.IsEmpty() {
+	if !j.chatTarget() || j.room != 0 || j.account.IsEmpty() {
 		return "", false
 	}
 	if s.current.ID != "" && (j.to != s.recipient.to || j.account != s.recipient.account) {
@@ -596,7 +595,7 @@ func (s *sessions) poll(ctx context.Context) (string, error) {
 }
 
 func (m *mailbox) sendSessionText(j job, text string) bool {
-	if j.to.Server != types.GroupServer || j.room != 0 {
+	if !j.chatTarget() || j.room != 0 {
 		return false
 	}
 	j.seq, j.topic = 0, -1

@@ -10,11 +10,24 @@ import (
 )
 
 func TestGroupReplyTarget(t *testing.T) {
+	testReplyTarget(t, false)
+}
+
+func TestSelfReplyTarget(t *testing.T) {
+	testReplyTarget(t, true)
+}
+
+func testReplyTarget(t *testing.T, self bool) {
 	t.Setenv("CRAB_TRANSCRIPTS", "1")
 	cli := historyModel(t)
 	f := newRoomFixture(t)
-	f.send(f.owner, "/crab on")
-	f.send(f.guest, "Original request")
+	if self {
+		f.handle(selfNote(f, "/crab on"))
+		f.handle(selfNote(f, "Original request"))
+	} else {
+		f.send(f.owner, "/crab on")
+		f.send(f.guest, "Original request")
+	}
 	first := f.get(t)
 	d := f.mail.openDesk(first)
 	item := &exchange{scope: d.archive.scope, kind: "text", turn: turn{Question: first.prompt}}
@@ -40,6 +53,11 @@ func TestGroupReplyTarget(t *testing.T) {
 	msg := "What did that refer to?"
 	e := f.message(f.owner, msg)
 	e.Message = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: &msg, ContextInfo: &waE2E.ContextInfo{StanzaID: &id, QuotedMessage: &waE2E.Message{Conversation: &fake}}}}
+	if self {
+		e.Info = selfNote(f, msg).Info
+		phone := f.owner.String()
+		e.Message.ExtendedTextMessage.ContextInfo.RemoteJID = &phone
+	}
 	f.handle(e)
 	j := f.get(t)
 	if j.reply.GetStanzaID() != id || f.mail.count("inbox", "instr(body,?)>0", fake) != 0 {
@@ -61,7 +79,11 @@ func TestGroupReplyTarget(t *testing.T) {
 	if _, err := check.resolveReply(t.Context(), &j); err != nil || len(check.history) != 1 {
 		t.Fatal("incoming target", err)
 	}
-	j.room++
+	if self {
+		j.to = f.room
+	} else {
+		j.room++
+	}
 	other := f.mail.openDesk(j)
 	if _, err := other.resolveReply(t.Context(), &j); err != nil || len(other.history) != 0 {
 		t.Fatal("cross-activation quote")

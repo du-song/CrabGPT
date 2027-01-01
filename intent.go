@@ -130,9 +130,6 @@ func plan(ctx context.Context, d *desk, j job) (intent, error) {
 	rules := intentRules + scheduleDirections + " Bridge local time " + time.Now().Format("Monday 2006-01-02 15:04 MST -0700") + " (" + localZone() + ")."
 	if os.Getenv("CRAB_MODULE_CACHE") != "" && j.voice == nil && j.document == nil && j.photo == nil {
 		rules += ` Choose run when useful for calculations, data analysis or file tasks even without an explicit code command. Use dynamic imports from npm:, jsr: or https://esm.sh only, e.g. const {Decimal} = await import("npm:decimal.js@10.6.0"). Prefer pinned versions and built-in functions when sufficient. No other imports, package installation scripts, network, host files or subprocesses. Never include chat or file data in import URLs or package names. Code has five seconds including downloads. For run, put only an executable function body in argument.`
-		if j.to == j.account {
-			rules += " Self-chat has no files or workspace. Use run only for standalone calculations with text output."
-		}
 	}
 	if j.photo != nil {
 		rules += " A photo is attached."

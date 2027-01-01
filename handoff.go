@@ -40,7 +40,7 @@ func takeHandoff(path string) handoff {
 	}
 	account, a := types.ParseJID(fields[1])
 	group, g := types.ParseJID(fields[2])
-	if a != nil || g != nil || account.IsEmpty() || group.Server != types.GroupServer || group.User == "" {
+	if a != nil || g != nil || account.IsEmpty() || !(job{account: account, to: group}).chatTarget() {
 		return handoff{}
 	}
 	return handoff{fields[0], account, group}

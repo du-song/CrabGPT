@@ -146,14 +146,14 @@ func (b *bridge) handle(raw any) {
 				b.mail.problem(err)
 				return
 			}
-			selfOn = state.epoch > 0 && stamp >= state.since
+			selfOn = state.mode == "private" && state.epoch > 0 && stamp >= state.since
 		}
 		j, ok := routeScoped(m, phone, lid, group, now, room, selfOn)
 		if !ok || phone.IsEmpty() {
 			return
 		}
 		// Ignore quoted setup commands instead of forwarding them to the model.
-		if j.to == j.account {
+		if j.selfChat() {
 			if word, _ := splitFirst(j.prompt); strings.EqualFold(word, "/crab") {
 				return
 			}

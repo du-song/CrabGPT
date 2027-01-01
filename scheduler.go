@@ -59,7 +59,7 @@ func newScheduler(path string, b *bridge) (*scheduler, error) {
 	return s, nil
 }
 func (b *bridge) sendNotice(ctx context.Context, j job, id, text string) bool {
-	if j.to.Server != types.GroupServer || !b.allowed(ctx, j) || ctx.Err() != nil {
+	if !j.chatTarget() || !b.allowed(ctx, j) || ctx.Err() != nil {
 		return false
 	}
 	text = replyPrefix + short(text, 3800)
@@ -71,7 +71,8 @@ func (b *bridge) sendNotice(ctx context.Context, j job, id, text string) bool {
 func (t scheduledTask) recipient() (job, bool) {
 	account, e := types.ParseJID(t.Account)
 	group, g := types.ParseJID(t.Group)
-	return job{account: account, to: group, room: t.Room}, t.Room >= 0 && e == nil && g == nil && !account.IsEmpty() && group.Server == types.GroupServer && group.User != ""
+	j := job{account: account, to: group, room: t.Room}
+	return j, t.Room >= 0 && e == nil && g == nil && !account.IsEmpty() && j.chatTarget()
 }
 func (t scheduledTask) belongs(j job) bool {
 	return t.Account == j.account.String() && t.Group == j.to.String() && t.Room == j.room
@@ -157,13 +158,13 @@ func (s *scheduler) manage(j job, model string, in intent) string {
 	if s == nil {
 		return "Scheduling is unavailable. Check the bridge log on the bridge host."
 	}
-	if j.to.Server != types.GroupServer || j.account.IsEmpty() || j.document != nil || j.photo != nil || j.audio != nil || j.video != nil {
-		return "Use a separate message in the group."
+	if !j.chatTarget() || j.account.IsEmpty() || j.document != nil || j.photo != nil || j.audio != nil || j.video != nil {
+		return "Use a separate message in this chat."
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.mail != nil && !s.mail.current(j) {
-		return "Group unavailable."
+		return "Chat unavailable."
 	}
 	var own []scheduledTask
 	for _, t := range s.book.Tasks {

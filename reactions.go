@@ -12,7 +12,7 @@ import (
 // Keep just the most recent state per input. Finishing a fast request can
 // supersede its progress reaction before a network round trip is necessary.
 func (m *mailbox) reaction(j job, emoji string) {
-	if j.id == "" || j.to.Server != types.GroupServer || emoji == "" || emoji == "-" {
+	if j.id == "" || !j.chatTarget() || emoji == "" || emoji == "-" {
 		return
 	}
 	_, err := m.db.Exec(`INSERT OR REPLACE INTO reactions(account,dest,target,emoji,ts,room,sender)
@@ -80,7 +80,7 @@ func (b *bridge) reactionLoop(ctx context.Context) {
 			continue
 		}
 		b.mail.problem(b.mail.reactOnce(ctx, func(ctx context.Context, j job, emoji string) bool {
-			if j.to.Server != types.GroupServer || !b.allowed(ctx, j) {
+			if !j.chatTarget() || !b.allowed(ctx, j) {
 				return false
 			}
 			ctx, cancel := context.WithTimeout(ctx, 12*time.Second)

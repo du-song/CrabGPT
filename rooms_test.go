@@ -215,7 +215,7 @@ func TestCrabPrivateGroupIsolation(t *testing.T) {
 	f.solo = false
 	f.send(f.guest, "show files")
 	j := f.get(t)
-	if f.mail.current(private) || len(f.activeGroups(false)) != 0 {
+	if f.mail.current(private) || len(f.activeChats(false)) != 0 {
 		t.Fatal("private traffic enabled")
 	}
 	g := loadDesk(dir, j)
@@ -434,7 +434,7 @@ func TestSoloActivationFollowsMembership(t *testing.T) {
 	f.send(f.owner, "not activated")
 	f.unknown = true
 	f.send(f.owner, "/crab on")
-	if len(f.activeGroups(true)) != 0 || f.mail.count("inbox", "1=1") != 0 {
+	if len(f.activeChats(true)) != 0 || f.mail.count("inbox", "1=1") != 0 {
 		t.Fatal("unverified activation")
 	}
 	f.unknown = false
@@ -452,7 +452,7 @@ func TestSoloActivationFollowsMembership(t *testing.T) {
 	f.send(f.owner, "second project")
 	two := f.get(t)
 	if one.room != 0 || two.room != 0 || one.prompt != "first project" || two.prompt != "second project" ||
-		len(f.activeGroups(false)) != 2 || loadDesk(f.mail.folder, one).workspace() == loadDesk(f.mail.folder, two).workspace() {
+		len(f.activeChats(false)) != 2 || loadDesk(f.mail.folder, one).workspace() == loadDesk(f.mail.folder, two).workspace() {
 		t.Fatal("one-person groups crossed")
 	}
 	f.unknown = true
@@ -560,7 +560,7 @@ func TestSharedJobsScopedByActivation(t *testing.T) {
 	if strings.Contains(f.mail.cancelJob(localChat(), 1), "Cancelled") {
 		t.Fatal("wrong scope")
 	}
-	group := f.activeGroups(true)[0]
+	group := f.activeChats(true)[0]
 	f.mail.startWork(t.Context(), group, func(_ context.Context, w workItem) result {
 		if w.j.room != j.room || w.j.sender != f.guest || w.j.to != j.to {
 			t.Error("lost job owner")

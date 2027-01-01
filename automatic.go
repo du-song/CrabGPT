@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"go.mau.fi/whatsmeow/types"
 )
 
 // Only deterministic, local actions and ordered coding-session commands
@@ -17,7 +15,7 @@ func automaticRequest(j job, coding bool) bool {
 	if j.reset || j.reviewControl() {
 		return false
 	}
-	if j.to.Server != types.GroupServer {
+	if !j.chatTarget() {
 		return true
 	}
 	cmd, _ := bridgeCommand(j)

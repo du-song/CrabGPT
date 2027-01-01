@@ -8,20 +8,21 @@ This was made to use ChatGPT on a plane free WiFi (official ChatGPT for WhatsApp
 
 ## Choose where to chat
 
-| Where | How to start | Best for |
-| --- | --- | --- |
-| **Message yourself** | Send `/crab on` to ask directly. Send `/crab off` to stop replies. | Text questions, voice notes and follow-ups |
-| **Any WhatsApp group** | Send `/crab on` as a new message from the linked account. Everyone can then ask directly. | Voice notes, photos, files, reminders and project work |
+Send `/crab on` as a new message from the linked account. Send `/crab off` to stop replies in that chat. Both settings survive restarts. Start a message or caption with `@` to skip CrabGPT.
 
-Message yourself starts with replies off. Send the on or off command as a new message. Start a note with `@` to skip CrabGPT while it’s on. Your setting survives restarts. Turning automatic replies off keeps your saved conversation.
+| Where | What you can do |
+| --- | --- |
+| **Message yourself** | Use all personal tools, including files, reminders, Gmail, Calendar, Codex and host controls. Replies start off. |
+| **One-person group** | Use the same tools as Message yourself. Create a group for each project you want to keep separate. |
+| **Shared group** | Everyone can ask questions, upload files and manage the group’s reminders, preferences, model and jobs. Personal accounts, Codex and host controls are unavailable. |
 
-**Use one group per project.** For example, keep renovation plans in one group and travel bookings in another. Each has its own conversation and files. WhatsApp **Reply** points to an earlier message in the same conversation. Upload a file again if you need it in both groups.
+Each chat has its own conversation, files, preferences, reminders and jobs. Use WhatsApp **Reply** to refer to an earlier message in the same chat. Upload a file again if you need it in another chat.
 
-If you’re the only member, you can also use Codex and check the host. Create as many one-person groups as you like. They all use the same `/crab on` command.
+Turning off Message yourself stops its queued replies and background jobs. Your saved conversation and files stay in place. Reminders can resume when you turn it back on.
 
 ## Try these messages
 
-| To do this | Send this in a group |
+| To do this | What to send |
 | --- | --- |
 | Ask about a document | Upload a PDF with “Which dates should I put on my calendar?” |
 | Follow up | Use WhatsApp **Reply** on the PDF or answer and ask “What about the cancellation deadline?” |
@@ -51,10 +52,7 @@ Ask follow-ups in the same chat. With history enabled, CrabGPT remembers convers
 
 To reduce repeated processing, CrabGPT can reuse a private, in-memory session for text and voice follow-ups in the same chat. It expires after 24 hours of inactivity. CrabGPT keeps up to three idle sessions, so it may close the least recently used one sooner. Resetting the chat clears it immediately. Saved history remains available after the session expires.
 
-| Action | Group | Message yourself |
-| --- | --- | --- |
-| Find past mentions of Lisbon | `/recall Lisbon` | `/recall Lisbon` |
-| Clear this conversation | Linked owner sends `/reset` as a new message | `/reset` |
+Use `/recall Lisbon` to find past mentions of Lisbon. The linked owner can send `/reset` as a new message to clear the current conversation.
 
 Reset clears CrabGPT’s transcript and summary. New exchanges continue to be saved. WhatsApp messages, saved files and reminders stay in place. With history off, recent context lasts up to five exchanges and expires after 30 minutes of inactivity or a restart.
 
@@ -70,11 +68,11 @@ Upload files up to **16 MiB each**. Ask a question in the caption or leave it bl
 
 Where enabled, type “Total the fare column in fares.csv and make a bar chart.” CrabGPT can choose JavaScript for the calculation. You can also type `/run return 6 * 7`. Voice notes and captions cannot run code.
 
-**Code can read every saved file in that group.** Enabling this feature for a project group gives every participant access. Use trusted code and packages only. Optional imports support npm, JSR and esm.sh. Import hosts can see requested URLs. Runs have five seconds, including downloads. Turning a shared group off and back on removes its code permission.
+**Code can read every saved file in that chat.** Enabling this feature for a project group gives every participant access. Use trusted code and packages only. Optional imports support npm, JSR and esm.sh. Import hosts can see requested URLs. Runs have five seconds, including downloads. Turning a shared group off and back on removes its code permission.
 
 ## Reminders, preferences and jobs
 
-Anyone in an active group can use these controls. **Changes affect everyone in the group.** For example, a reminder you set appears in the group, and another member can pause or cancel it.
+Use these controls in any active chat. **In a shared group, changes affect everyone.** For example, a reminder you set appears in the group, and another member can pause or cancel it.
 
 | Goal | What to send |
 | --- | --- |
@@ -87,13 +85,13 @@ Anyone in an active group can use these controls. **Changes affect everyone in t
 
 For a longer task, try “In the background, compare train routes from Lisbon to Porto.” For reminders, wait for a task number and check the time zone. Keep the host online. Scheduled tasks cannot open your chat files or private accounts.
 
-## When you’re the only member
+## Personal tools
 
-Ask “Bridge health” to check the connection or “What’s running?” to check activity. Host controls and Codex sessions are available only while WhatsApp confirms that you’re alone.
+Ask “Bridge health” to check the connection or “What’s running?” to check activity. Use these tools in **Message yourself** or a group where WhatsApp confirms you’re the only member.
 
 ### Gmail and Google Calendar
 
-Use a new message in a one-person group. Send `/google` to see your configured accounts and the default. Add an account after the command to switch for that request.
+Send `/google` as a new message to see your configured accounts and the default. Add an account after the command to switch for that request.
 
 | Goal | What to send |
 | --- | --- |
@@ -104,7 +102,7 @@ Use a new message in a one-person group. Send `/google` to see your configured a
 | Look up a date | `/cal 2027-05-12` |
 | Prepare an email | `/email @work pat@example.org \| Lunch \| Does noon work for you?` |
 
-Check the sender, recipient, subject and message in the preview. **Only typing the exact `/send` command shown in the preview as a new message in that group sends the email.** The code expires in five minutes. Use `/cancelmail` or `/cancelmail @work` to discard a preview. Each account supports one pending preview per group. If delivery is uncertain, check Gmail’s Sent folder before trying again.
+Check the sender, recipient, subject and message in the preview. **Only typing the exact `/send` command shown in the preview as a new message in the same chat sends the email.** The code expires in five minutes. Use `/cancelmail` or `/cancelmail @work` to discard a preview. Each account supports one pending preview per chat. If delivery is uncertain, check Gmail’s Sent folder before trying again.
 
 Calendar access is read-only. Each account needs its own Google Calendar connection. Mail and calendar results appear in WhatsApp and stay out of CrabGPT’s searchable transcript. Natural-language requests go to the model to decide what you’re asking. Use the commands above to skip that step. See [Google account setup](LINUX.md#google-accounts).
 
@@ -124,7 +122,7 @@ Check progress with `/status`, read recent turns with `/history`, or interrupt t
 
 ## Applying a local update
 
-On the host, review the changes and run `./Stage.command`. In any group where you’re the only member, send “Check bridge update” and then “Apply bridge update” as separate new messages. After reconnecting, send “Bridge health”. See [Linux setup](LINUX.md) for service management and troubleshooting.
+On the host, review the changes and run `./Stage.command`. In Message yourself or a one-person group, send “Check bridge update” and then “Apply bridge update” as separate new messages. After reconnecting, send “Bridge health”. See [Linux setup](LINUX.md) for service management and troubleshooting.
 
 ## License
 

@@ -51,8 +51,8 @@ func TestSelfNoteMode(t *testing.T) {
 	on := selfNote(f, "/crab on")
 	f.handle(on)
 	f.handle(on)
-	if f.mail.count("outgoing", "1=1") != 1 || len(f.activeGroups(true)) != 0 {
-		t.Fatal("duplicate notice or self treated as group")
+	if active := f.activeChats(true); f.mail.count("outgoing", "1=1") != 1 || len(active) != 1 || !active[0].selfChat() {
+		t.Fatal("duplicate notice or missing active self chat")
 	}
 	if err := f.mail.flush(t.Context(), func(_ context.Context, item delivery) bool {
 		if item.j.to != f.owner || item.j.room != 0 || !strings.Contains(string(item.data), "/crab off") {
@@ -79,7 +79,7 @@ func TestSelfNoteMode(t *testing.T) {
 	}
 	for _, want := range []string{"hello", "follow-up", "/reset"} {
 		j := f.get(t)
-		if j.prompt != want || j.account != f.owner || j.to != f.owner || j.room != 0 || j.reset != (want == "/reset") || j.plain() {
+		if j.prompt != want || j.account != f.owner || j.to != f.owner || j.room != 0 || j.reset != (want == "/reset") || !j.plain() {
 			t.Fatalf("wrong self routing for %q", want)
 		}
 	}
@@ -140,7 +140,7 @@ func TestSelfNoteAuthorization(t *testing.T) {
 	m.Info.Sender = f.guest
 	f.handle(m)
 	m = selfNote(f, "")
-	m.Message = &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{}}
+	m.Message = &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{ContextInfo: &waE2E.ContextInfo{IsForwarded: &yes}}}
 	f.handle(m)
 	f.send(f.owner, "unactivated group")
 	if f.mail.count("inbox", "status='queued'") != 0 {
@@ -160,9 +160,6 @@ func TestSelfVoiceMode(t *testing.T) {
 	f.handle(selfNote(f, "/crab on"))
 	m := voice()
 	m.Message.AudioMessage.ContextInfo = &waE2E.ContextInfo{IsForwarded: &yes}
-	f.handle(m)
-	m = voice()
-	m.Message.AudioMessage.PTT = nil
 	f.handle(m)
 	m = voice()
 	m.Message.AudioMessage.ViewOnce = &yes
@@ -196,5 +193,77 @@ func TestSelfVoiceMode(t *testing.T) {
 	f.handle(voice())
 	if f.mail.count("inbox", "status='queued'") != 0 {
 		t.Fatal("voice replay loop or off still enabled")
+	}
+}
+
+func TestSelfAttachments(t *testing.T) {
+	f := newRoomFixture(t)
+	f.handle(selfNote(f, "/crab on"))
+	for _, msg := range []*waE2E.Message{
+		{DocumentMessage: &waE2E.DocumentMessage{}},
+		{ImageMessage: &waE2E.ImageMessage{}},
+		{AudioMessage: &waE2E.AudioMessage{}},
+		{VideoMessage: &waE2E.VideoMessage{}},
+	} {
+		e := selfNote(f, "")
+		e.Message = msg
+		f.handle(e)
+		j := f.get(t)
+		if !j.selfChat() || j.plain() || (j.document != nil) != (msg.DocumentMessage != nil) || (j.photo != nil) != (msg.ImageMessage != nil) || (j.audio != nil) != (msg.AudioMessage != nil) || (j.video != nil) != (msg.VideoMessage != nil) {
+			t.Fatal("wrong media route", j.id)
+		}
+	}
+}
+
+func TestSelfWorkspaceAndJobs(t *testing.T) {
+	f := newRoomFixture(t)
+	f.activateSolo(t)
+	f.handle(selfNote(f, "/crab on"))
+	f.handle(selfNote(f, "hello"))
+	j := f.get(t)
+	group := localChat()
+	d := f.mail.openDesk(j)
+	if d.workspace() == f.mail.openDesk(group).workspace() {
+		t.Fatal("shared file workspace")
+	}
+	saveFixture(t, d, "self.txt", []byte("private"))
+	j.prompt = "/run return workspace.read(1).text"
+	if r, err := f.runAutomatic(t.Context(), j, d, false); err != nil || r.text != "private" {
+		t.Fatal("self workspace", r.text, err)
+	}
+	s, err := newScheduler(t.TempDir()+"/tasks.json", f.bridge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := intent{Action: "schedule", Task: &scheduleSpec{Kind: "reminder", Repeat: "once", At: "+20m", Body: "stretch"}}
+	if got := s.manage(j, "", in); !strings.HasPrefix(got, "Scheduled") {
+		t.Fatal(got)
+	}
+	if dest, ok := s.book.Tasks[0].recipient(); !ok || !dest.selfChat() {
+		t.Fatal("wrong reminder destination")
+	}
+	if got := s.manage(group, "", intent{Action: "tasks"}); !strings.HasPrefix(got, "No scheduled") {
+		t.Fatal(got)
+	}
+	if got := f.mail.submit(j, "", "Research"); !strings.HasPrefix(got, "Queued job") {
+		t.Fatal(got)
+	}
+	if f.mail.jobList(j, 0) == f.mail.jobList(group, 0) {
+		t.Fatal("shared job list")
+	}
+	if f.mail.count("reactions", "dest=?", f.owner.String()) == 0 {
+		t.Fatal("missing progress reaction")
+	}
+	f.handle(selfNote(f, "/crab off"))
+	if f.mail.current(j) || !f.mail.current(group) || f.mail.count("work", "finished=0") != 0 {
+		t.Fatal("off did not stop self chat work independently")
+	}
+	if err := f.mail.flush(t.Context(), func(_ context.Context, item delivery) bool {
+		if !item.j.selfChat() || item.j.room >= 0 || !f.mail.current(item.j) || !strings.Contains(string(item.data), "is off") {
+			t.Fatal("invalid off delivery")
+		}
+		return true
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

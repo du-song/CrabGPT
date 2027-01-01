@@ -201,7 +201,7 @@ func googleCommand(text string) (string, string) {
 	return "", ""
 }
 
-const googleSolo = "Gmail and Calendar require a new message in an active one-person group from the linked account."
+const googleSolo = "Use a new message in Message Yourself or an active one-person group for Gmail and Calendar."
 const googleSetup = "That Google account isn’t configured for this chat."
 const googleFailure = "I couldn’t access that Google account. Check the connection in Codex and try again."
 const emailUsage = "Use /email recipient@example.com | Subject | Message. I’ll show a preview first."
@@ -211,7 +211,7 @@ func (b *bridge) googleRequest(ctx context.Context, j job, d *desk, action, arg 
 	if d.pending != nil {
 		d.pending.entry = nil
 	}
-	if j.room != 0 || j.to.Server != types.GroupServer || j.to.User == "" || j.account.IsEmpty() || j.reply != nil || j.quote != "" || j.quoted != "" || (!j.plain() && j.voice == nil) {
+	if j.room != 0 || !j.chatTarget() || j.account.IsEmpty() || j.reply != nil || j.quote != "" || j.quoted != "" || (!j.plain() && j.voice == nil) {
 		return say(googleSolo)
 	}
 	g := b.google

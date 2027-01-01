@@ -82,7 +82,7 @@ func (m *mailbox) problem(err error) {
 	}
 }
 func (m *mailbox) push(j job, msg *waE2E.Message) error {
-	if j.room > 0 || j.to == j.account {
+	if j.room > 0 || j.selfChat() {
 		// A reply may contain copies of pre-activation or @-prefixed messages.
 		// Keep only the ID and optional checksum for local lookup.
 		msg = proto.Clone(msg).(*waE2E.Message)
@@ -274,13 +274,13 @@ func (m *mailbox) deliver(j job, r result, workID int64) error {
 	}
 	defer tx.Rollback()
 	now := time.Now().Unix()
-	if j.to.Server == types.GroupServer {
+	if j.chatTarget() {
 		state, e := readRoom(tx, j.account, j.to)
 		if e != nil {
 			return e
 		}
 		// Ordinary mode changes pause solo deliveries. Departure retires them.
-		if (j.room > 0 && !state.accepts(j)) || (state.mode == "off" && state.epoch == 0) {
+		if ((j.room > 0 || j.selfChat()) && !state.accepts(j)) || (state.mode == "off" && state.epoch == 0) {
 			return context.Canceled
 		}
 	}
@@ -468,7 +468,7 @@ func (m *mailbox) count(table, clause string, args ...any) int {
 	return n
 }
 func (j job) plain() bool {
-	return j.to.Server == types.GroupServer && j.voice == nil && j.audio == nil && j.video == nil && j.document == nil && j.photo == nil
+	return j.chatTarget() && j.voice == nil && j.audio == nil && j.video == nil && j.document == nil && j.photo == nil
 }
 func (j job) literal(s string) bool {
 	return j.plain() && j.quote == "" && j.reply == nil && strings.EqualFold(strings.TrimSpace(j.prompt), s)

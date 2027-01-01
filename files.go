@@ -13,7 +13,6 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
-	"go.mau.fi/whatsmeow/types"
 )
 
 //go:embed files.py
@@ -73,7 +72,7 @@ func (b *bridge) getUpload(ctx context.Context, m whatsmeow.DownloadableMessage,
 	return attachment{safeFilename(name), raw}, ""
 }
 func (b *bridge) sendFile(ctx context.Context, j job, f attachment) error {
-	if j.to.Server != types.GroupServer || len(f.data) == 0 || len(f.data) > 16<<20 || !b.allowed(ctx, j) {
+	if !j.chatTarget() || len(f.data) == 0 || len(f.data) > 16<<20 || !b.allowed(ctx, j) {
 		return errors.New("invalid delivery")
 	}
 	mime, ok := mimeByExt[fileKind(f.name)]
