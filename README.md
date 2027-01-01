@@ -45,7 +45,7 @@ Send a **voice note up to three minutes** instead of typing a question. CrabGPT 
 
 Ask follow-ups in the same chat. With history enabled, CrabGPT remembers conversations across restarts and can look up older exchanges. If an exact detail matters, search for a distinctive phrase.
 
-To reduce repeated processing, CrabGPT can reuse a private, in-memory session for text and voice follow-ups in the same chat. It expires after 15 minutes of inactivity. Resetting the chat clears it immediately. Saved history remains available after the session expires.
+To reduce repeated processing, CrabGPT can reuse a private, in-memory session for text and voice follow-ups in the same chat. It expires after 24 hours of inactivity. CrabGPT keeps up to three idle sessions, so it may close the least recently used one sooner. Resetting the chat clears it immediately. Saved history remains available after the session expires.
 
 | Action | Group | Message yourself |
 | --- | --- | --- |

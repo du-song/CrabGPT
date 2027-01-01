@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -140,6 +141,34 @@ func TestChatCacheIsolation(t *testing.T) {
 	if err != nil || r.text != "Acknowledged reply" || strings.Contains(string(sent), "sensitive") {
 		t.Fatal("failed to reject unisolated worker")
 	}
+}
+
+func TestChatCacheIdleTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pool := &chatCache{}
+		defer pool.close()
+		pool.put("chat", &chatWorker{}, 0)
+		time.Sleep(24*time.Hour - time.Minute)
+		synctest.Wait()
+		w, rev := pool.take("chat")
+		if w == nil {
+			t.Fatal("worker expired before 24 hours")
+		}
+		pool.put("chat", w, rev)
+		time.Sleep(24*time.Hour - time.Minute)
+		synctest.Wait()
+		pool.mu.Lock()
+		current := pool.idle["chat"]
+		pool.mu.Unlock()
+		if current != w {
+			t.Fatal("reuse did not restart the idle timer")
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if remaining, _ := pool.take("chat"); remaining != nil {
+			t.Fatal("worker still active after 24 hours idle")
+		}
+	})
 }
 
 func TestChatCacheLifetime(t *testing.T) {

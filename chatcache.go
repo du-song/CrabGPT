@@ -24,7 +24,7 @@ type chatCache struct {
 	revision uint64
 }
 
-const cacheIdle = 15 * time.Minute
+const cacheIdle = 24 * time.Hour
 const cacheCapacity = 3
 
 type chatWorker struct {
