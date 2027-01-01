@@ -111,7 +111,7 @@ func (b *bridge) monitor(ctx context.Context) {
 		owner := b.owner().account
 		if !down.IsZero() {
 			if now.Sub(down) > 2*time.Minute {
-				m.problem(m.queueServerNotice(owner, "health", "WhatsApp 已恢复连接，离线时长 "+now.Sub(down).Round(time.Minute).String()+"。"))
+				m.problem(m.queueServerNotice(owner, "health", "WhatsApp reconnected after "+now.Sub(down).Round(time.Minute).String()+" offline."))
 			}
 			down = time.Time{}
 		}

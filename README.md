@@ -46,7 +46,7 @@ Send a **voice note up to three minutes** instead of typing a question. CrabGPT 
 
 ## Server notifications
 
-CrabGPT always sends server notifications to **Message yourself**, even if replies are off. You’ll get a notice when the service first connects after starting, when a workspace is created, archived or permanently deleted, and when a health issue appears or clears. A brief WhatsApp reconnect does not count as a restart.
+CrabGPT always sends server notifications to **Message yourself**, even if replies are off. You’ll get a notice when the service first connects after starting, when a workspace is created, archived or permanently deleted, and when a health issue appears or clears. A brief WhatsApp reconnect does not count as a restart. When you leave a group, one English notice summarizes all its archived workspaces and the total number of saved conversation turns.
 
 Notifications can make a deleted self chat appear again. They leave automatic replies off and do not open a workspace or enter the assistant’s conversation history.
 

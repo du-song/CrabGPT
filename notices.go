@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -29,12 +30,7 @@ BEGIN
  INSERT INTO server_notices(account,event,scope,kind,name)
  VALUES(NEW.account,'created',NEW.scope,CASE WHEN NEW.dest=NEW.account THEN 'self' WHEN NEW.room=0 THEN 'solo' ELSE 'shared' END,NEW.name);
 END;
-CREATE TRIGGER IF NOT EXISTS notify_archived AFTER UPDATE OF status ON workspaces
-WHEN NEW.status='Archived' AND OLD.status!='Archived'
-BEGIN
- INSERT INTO server_notices(account,event,scope,kind,name,detail)
- VALUES(NEW.account,'archived',NEW.scope,CASE WHEN NEW.dest=NEW.account THEN 'self' WHEN NEW.room=0 THEN 'solo' ELSE 'shared' END,NEW.name,NEW.reason);
-END;
+DROP TRIGGER IF EXISTS notify_archived;
 CREATE TRIGGER IF NOT EXISTS notify_purged AFTER DELETE ON workspaces WHEN OLD.status='Archived'
 BEGIN
  INSERT INTO server_notices(account,event,scope) VALUES(OLD.account,'purged',OLD.scope);
@@ -42,40 +38,126 @@ END;`
 
 type serverNotice struct {
 	event, detail, scope, kind, name string
-	ts                               int64
+}
+
+func cleanGroupName(s string) string {
+	s = strings.Map(func(c rune) rune {
+		if unicode.IsPrint(c) {
+			return c
+		}
+		return ' '
+	}, s)
+	return short(strings.Join(strings.Fields(s), " "), 80)
+}
+
+func archiveTitle(reason, name string, self bool) string {
+	if self {
+		return "Message yourself was deleted."
+	}
+	group := "the group"
+	if name = cleanGroupName(name); name != "" {
+		group = "“" + name + "”"
+	}
+	switch reason {
+	case "left group":
+		return "You left " + group + "."
+	case "membership lost":
+		return "You’re no longer a member of " + group + "."
+	case "group deleted":
+		if name != "" {
+			return group + " was deleted."
+		}
+		return "The group was deleted."
+	default:
+		return "Chat deleted for " + group + "."
+	}
+}
+
+// Snapshot the affected workspaces before the update. One departure can
+// archive both private and shared histories, including past activations.
+func queueArchiveNotice(tx *sql.Tx, j job, reason string) error {
+	rows, err := tx.Query(`SELECT scope,name,room,(SELECT count(*) FROM transcript t WHERE t.scope=w.scope)
+ FROM workspaces w WHERE account=? AND dest=? AND generation=? AND status!='Archived'
+ ORDER BY status='Active' DESC,changed DESC`, j.account.String(), j.to.String(), j.generation)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var name, scope string
+	var solo, shared, turns int
+	for rows.Next() {
+		var title string
+		var room int64
+		var count int
+		if err = rows.Scan(&scope, &title, &room, &count); err != nil {
+			return err
+		}
+		if name == "" {
+			name = title
+		}
+		if room > 0 {
+			shared++
+		} else {
+			solo++
+		}
+		turns += count
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	total := solo + shared
+	if total == 0 {
+		return nil
+	}
+	workspaces := "1 workspace"
+	if total == 1 {
+		if !j.selfChat() {
+			if solo == 1 {
+				workspaces = "1 solo workspace"
+			} else {
+				workspaces = "1 shared workspace"
+			}
+		}
+	} else if solo == 0 {
+		workspaces = fmt.Sprintf("%d shared workspaces", shared)
+	} else {
+		workspaces = fmt.Sprintf("%d workspaces (%d solo, %d shared)", total, solo, shared)
+	}
+	unit := "turns"
+	if turns == 1 {
+		unit = "turn"
+	}
+	body := fmt.Sprintf("%s\nArchived %s · %d saved %s.", archiveTitle(reason, name, j.selfChat()), workspaces, turns, unit)
+	if total == 1 {
+		body += "\n" + scope
+	}
+	_, err = tx.Exec("INSERT INTO server_notices(account,event,detail) VALUES(?,'archived',?)", j.account.String(), body)
+	return err
 }
 
 func (n serverNotice) text() string {
 	var body string
 	switch n.event {
 	case "started":
-		body = "CrabGPT 已启动，WhatsApp 已连接。"
+		body = "CrabGPT started. WhatsApp is connected."
 	case "health":
 		body = n.detail
 	case "purged":
-		body = "工作区已永久删除 · " + n.scope
-	case "created", "archived":
-		label := map[string]string{"self": "自聊", "solo": "单人群", "shared": "多人群"}[n.kind]
-		if n.kind != "self" && n.name != "" {
-			name := strings.Map(func(c rune) rune {
-				if unicode.IsPrint(c) {
-					return c
-				}
-				return ' '
-			}, n.name)
-			label += " · " + short(strings.Join(strings.Fields(name), " "), 80)
+		body = "Workspace permanently deleted · " + n.scope
+	case "archived":
+		body = n.detail
+		if n.scope != "" {
+			// An older version may still have a per-workspace notice waiting for delivery.
+			body = archiveTitle(n.detail, n.name, n.kind == "self") + "\nWorkspace archived · " + n.scope
 		}
-		body = "新建工作区"
-		if n.event == "archived" {
-			body = "工作区已归档"
-			reason := map[string]string{"chat deleted": "聊天已删除", "group deleted": "群组已删除", "left group": "已退群", "membership lost": "已不在群内"}[n.detail]
-			if reason != "" {
-				body += "（" + reason + "）"
-			}
+	case "created":
+		label := map[string]string{"self": "Message yourself", "solo": "Solo group", "shared": "Shared group"}[n.kind]
+		if name := cleanGroupName(n.name); n.kind != "self" && name != "" {
+			label += " · " + name
 		}
-		body += "\n" + label + " · " + n.scope
+		body = "Workspace created\n" + label + " · " + n.scope
 	}
-	return replyPrefix + body + "\n" + time.Unix(n.ts, 0).Format("2006-01-02 15:04 MST")
+	return replyPrefix + body
 }
 
 func (m *mailbox) queueServerNotice(account types.JID, event, detail string) error {
@@ -99,8 +181,8 @@ func (m *mailbox) flushServerNotice(ctx context.Context, owner types.JID, send f
 	var id string
 	var seq int64
 	var attempts int
-	err := m.db.QueryRow(`SELECT seq,mid,event,detail,scope,kind,name,ts,attempts FROM server_notices
- WHERE account=? AND due<=unixepoch() ORDER BY seq LIMIT 1`, owner.String()).Scan(&seq, &id, &n.event, &n.detail, &n.scope, &n.kind, &n.name, &n.ts, &attempts)
+	err := m.db.QueryRow(`SELECT seq,mid,event,detail,scope,kind,name,attempts FROM server_notices
+ WHERE account=? AND due<=unixepoch() ORDER BY seq LIMIT 1`, owner.String()).Scan(&seq, &id, &n.event, &n.detail, &n.scope, &n.kind, &n.name, &attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

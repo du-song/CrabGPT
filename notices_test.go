@@ -45,21 +45,21 @@ func TestServerNoticeLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	expect("已启动", "已连接")
+	expect("CrabGPT started", "WhatsApp is connected")
 	empty()
 	if m.current(self) || m.count("workspaces", "1=1") != 0 {
 		t.Fatal("startup activated self")
 	}
 	send := func(text string) { f.handle(selfNote(f, text)) }
 	send("/crab on")
-	expect("新建", "自聊", self.scope())
+	expect("Workspace created", "Message yourself", self.scope())
 	send("/crab on")
 	send("/crab off")
 	send("/crab on")
 	empty()
 	send("/crab off")
 	f.send(f.owner, "/crab on")
-	expect("新建", "多人群")
+	expect("Workspace created", "Shared group")
 	if m.current(self) {
 		t.Fatal("off ignored")
 	}
@@ -67,16 +67,16 @@ func TestServerNoticeLifecycle(t *testing.T) {
 	deletion := &events.DeleteChat{JID: f.lid, Timestamp: now}
 	f.handle(deletion)
 	f.handle(deletion)
-	expect("已归档", "聊天已删除", "自聊", self.scope())
+	expect("Archived 1 workspace", "Message yourself was deleted", self.scope())
 	if m.current(self) || m.count("workspaces", "account=dest AND status!='Archived'") != 0 {
 		t.Fatal("notification restored workspace")
 	}
 	f.handle(&events.DeleteChat{JID: f.room, Timestamp: now})
-	expect("已归档", "多人群")
+	expect("Archived 1 shared workspace")
 	empty()
 	send("/crab on")
 	self.generation++
-	expect("新建", self.scope())
+	expect("Workspace created", self.scope())
 	empty()
 }
 
@@ -139,7 +139,7 @@ func TestServerNoticeTransactions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err = m.flushServerNotice(t.Context(), f.owner, func(_ context.Context, to types.JID, id, body string) bool {
-		if to != f.owner || !strings.Contains(body, "Family /stop") || !strings.Contains(body, "单人群") {
+		if to != f.owner || !strings.Contains(body, "Family /stop") || !strings.Contains(body, "Solo group") {
 			t.Fatal(body)
 		}
 		return true
@@ -150,7 +150,7 @@ func TestServerNoticeTransactions(t *testing.T) {
 		t.Fatal("unexpected event")
 	}
 	f.handle(&events.GroupInfo{JID: f.room, Timestamp: time.Now(), Leave: []types.JID{f.lid}})
-	if m.count("server_notices", "event='archived' AND detail='left group'") != 1 {
+	if m.count("server_notices", "event='archived' AND detail LIKE 'You left %'") != 1 {
 		t.Fatal("missing archive")
 	}
 	if _, err = m.db.Exec("UPDATE workspaces SET changed=unixepoch()-100*86400"); err != nil {
@@ -163,5 +163,67 @@ func TestServerNoticeTransactions(t *testing.T) {
 	}
 	if err = workspaceCommand(m.folder, append(args, "--confirm"), &out); err != nil || m.count("server_notices", "event='purged' AND scope=?", j.scope()) != 1 {
 		t.Fatal("missing purge", err)
+	}
+}
+func TestServerNoticeOnePerDeparture(t *testing.T) {
+	t.Setenv("CRAB_TRANSCRIPTS", "1")
+	f := newRoomFixture(t)
+	m := f.mail
+	// Simulate the old trigger surviving an upgrade.
+	if _, err := m.db.Exec(`CREATE TRIGGER notify_archived AFTER UPDATE OF status ON workspaces
+ WHEN NEW.status='Archived' BEGIN INSERT INTO server_notices(account,event) VALUES(NEW.account,'archived'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	m.db.Close()
+	f.mail = testMail(t, m.folder)
+	m = f.mail
+	j := localChat()
+	j.chatName = "My Project"
+	now := time.Now()
+	for i, mode := range []string{"on", "private"} {
+		j.id = mode
+		if err := m.changeRoom(j, mode, now.Unix(), 0); err != nil {
+			t.Fatal(err)
+		}
+		w := j
+		if mode == "on" {
+			w.room = f.checkMode(t, "on").epoch
+		}
+		insertTurns(t, m.openDesk(w).archive, []int{6, 9}[i], "text")
+	}
+	if _, err := m.db.Exec("DELETE FROM server_notices WHERE event='created'"); err != nil {
+		t.Fatal(err)
+	}
+	f.handle(&events.GroupInfo{JID: f.room, Timestamp: now, Leave: []types.JID{f.lid}})
+	f.handle(&events.DeleteChat{JID: f.room, Timestamp: now})
+	if m.count("workspaces", "status='Archived'") != 2 || m.count("server_notices", "1=1") != 1 {
+		t.Fatal("expected two archives and one notification")
+	}
+	err := m.flushServerNotice(t.Context(), f.owner, func(_ context.Context, to types.JID, id, body string) bool {
+		want := replyPrefix + "You left “My Project”.\nArchived 2 workspaces (1 solo, 1 shared) · 15 saved turns."
+		if to != f.owner || body != want {
+			t.Fatalf("unexpected summary %q", body)
+		}
+		return true
+	})
+	if err != nil || m.count("server_notices", "1=1") != 0 {
+		t.Fatal(err)
+	}
+}
+
+func TestServerNoticeEnglish(t *testing.T) {
+	for _, tc := range []struct {
+		n    serverNotice
+		want string
+	}{
+		{serverNotice{event: "started"}, "CrabGPT started. WhatsApp is connected."},
+		{serverNotice{event: "created", kind: "shared", name: "计划", scope: "chat-test"}, "Workspace created\nShared group · 计划 · chat-test"},
+		{serverNotice{event: "archived", detail: "left group", kind: "solo", scope: "chat-test"}, "You left the group.\nWorkspace archived · chat-test"},
+		{serverNotice{event: "purged", scope: "chat-test"}, "Workspace permanently deleted · chat-test"},
+		{serverNotice{event: "health", detail: "Bridge checks recovered."}, "Bridge checks recovered."},
+	} {
+		if got := tc.n.text(); got != replyPrefix+tc.want {
+			t.Fatal(got)
+		}
 	}
 }

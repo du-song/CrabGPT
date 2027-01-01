@@ -430,6 +430,9 @@ func (b *bridge) archiveChat(j job, stamp, expectedEpoch int64, reason string) e
 	}
 	a, d := j.account.String(), j.to.String()
 	j.generation = old.generation
+	if err = queueArchiveNotice(tx, j, reason); err != nil {
+		return err
+	}
 	if _, err = tx.Exec("UPDATE workspaces SET status='Archived',changed=?,reason=? WHERE account=? AND dest=? AND generation=? AND status!='Archived'", stamp, reason, a, d, j.generation); err != nil {
 		return err
 	}
