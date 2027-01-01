@@ -50,6 +50,7 @@ type exchange struct {
 
 func (m *mailbox) openDesk(j job) *desk {
 	d := loadDesk(m.folder, j)
+	d.cache = m.cache
 	if os.Getenv("CRAB_TRANSCRIPTS") == "1" {
 		d.archive = &archive{m.db, strings.TrimSuffix(filepath.Base(d.path), ".json")}
 	}

@@ -493,6 +493,11 @@ func (b *bridge) process(ctx context.Context, j job, d *desk, s *sessions) (resu
 	if parseWeb(prompt).mode != "" {
 		opt.notes = nil
 	}
+	if d.recording() && d.pending != nil && d.pending.entry != nil && !standalone && cmd == "" &&
+		(in.Action == "chat" || j.to == j.account) && j.reply == nil && !strings.HasPrefix(prompt, "/") &&
+		!strings.Contains(prompt, "://") && (d.pending.entry.kind == "text" || d.pending.entry.kind == "voice") {
+		opt.cache, opt.cacheKey, opt.question = d.cache, d.path, d.pending.entry.Question
+	}
 	r, err := query(ctx, history, prompt, photo, opt)
 	if err != nil {
 		return result{}, err

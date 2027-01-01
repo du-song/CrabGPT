@@ -22,6 +22,7 @@ import (
 // This database is outside the JavaScript workspace. The worker is the single
 // inbox consumer. Only the sender removes acknowledged outbox entries.
 type mailbox struct {
+	cache              *chatCache
 	incoming           chan struct{}
 	db                 *sql.DB
 	folder             string

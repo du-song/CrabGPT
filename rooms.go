@@ -205,6 +205,14 @@ func (m *mailbox) changeRoom(j job, mode string, stamp, expectedEpoch int64) err
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	if old.mode != mode && m.cache != nil {
+		prev := j
+		prev.room = 0
+		if old.mode == "on" {
+			prev.room = old.epoch
+		}
+		m.cache.drop(deskPath(m.folder, prev))
+	}
 	for _, id := range cancelIDs {
 		if cancel := m.running[id]; cancel != nil {
 			cancel()

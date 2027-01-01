@@ -426,6 +426,8 @@ func runBridge() bool {
 		log.Fatal("Could not open bridge message queue")
 	}
 	defer b.mail.db.Close()
+	b.mail.cache = &chatCache{}
+	defer b.mail.cache.close()
 	b.google = loadGoogle(".state/google.json", b.allowed)
 	b.tasks, err = newScheduler(".state/schedules.json", b)
 	if err != nil {

@@ -22,6 +22,7 @@ type preferences struct {
 	History      []turn
 }
 type desk struct {
+	cache                      *chatCache
 	archive                    *archive
 	beforeRecent               int64
 	busy                       bool
@@ -41,13 +42,17 @@ type desk struct {
 	download                 attachment
 }
 
-func loadDesk(folder string, j job) *desk {
+func deskPath(folder string, j job) string {
 	scope := j.account.String() + "|" + j.to.String()
 	if j.room > 0 {
 		scope += fmt.Sprintf("|group-%d", j.room)
 	}
 	key := sha256.Sum256([]byte(scope))
-	d := &desk{path: filepath.Join(folder, fmt.Sprintf("chat-%x.json", key[:12])), last: time.Now()}
+	return filepath.Join(folder, fmt.Sprintf("chat-%x.json", key[:12]))
+}
+
+func loadDesk(folder string, j job) *desk {
+	d := &desk{path: deskPath(folder, j), last: time.Now()}
 	if data, err := os.ReadFile(d.path); err == nil {
 		var p preferences
 		if json.Unmarshal(data, &p) == nil {
@@ -128,6 +133,7 @@ func (d *desk) rememberOrdered(seq int64, question, answer string) error {
 	return nil
 }
 func (d *desk) clear() {
+	d.cache.drop(d.path)
 	d.epoch++
 	d.document = ""
 	d.activeID = 0
